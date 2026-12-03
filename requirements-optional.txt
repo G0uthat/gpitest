@@ -1,0 +1,2 @@
+# Optional file drag-and-drop. The normal file picker works without this.
+tkinterdnd2>=0.4,<1
