@@ -1,0 +1,68 @@
+name: Build PC Sin Bordes (Windows EXE)
+
+on:
+  workflow_dispatch:
+    inputs:
+      build_type:
+        description: 'Formato de salida para Windows'
+        required: true
+        default: 'both'
+        type: choice
+        options:
+          - both
+          - portable
+          - nsis
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
+
+jobs:
+  build-windows-pc:
+    name: Empaquetar Windows EXE sin bordes
+    runs-on: windows-latest
+
+    steps:
+      - name: Descargar codigo
+        uses: actions/checkout@v4
+
+      - name: Configurar Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+
+      - name: Instalar dependencias de la app
+        run: npm ci
+
+      - name: Verificar tipos y compilar aplicacion
+        run: |
+          npm run lint
+          npm run build
+
+      - name: Instalar Electron y electron-builder (sin modificar package.json)
+        run: npm install --no-save electron electron-builder
+
+      - name: Generar ejecutable PC sin bordes (${{ inputs.build_type || 'both' }})
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+        run: |
+          $mode = "${{ inputs.build_type }}"
+          if (-not $mode) { $mode = "both" }
+          if ($mode -eq "portable") {
+            npx electron-builder --win portable --x64 --config electron-builder.json
+          } elseif ($mode -eq "nsis") {
+            npx electron-builder --win nsis --x64 --config electron-builder.json
+          } else {
+            npx electron-builder --win portable nsis --x64 --config electron-builder.json
+          }
+
+      - name: Subir ejecutables generados
+        uses: actions/upload-artifact@v4
+        with:
+          name: GPI-ERCON-PC-SinBordes
+          path: release/*.exe
+          if-no-files-found: error
+          retention-days: 30

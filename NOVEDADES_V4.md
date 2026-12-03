@@ -1,8 +1,0 @@
-# V4 — interfaz, OCR y pruebas
-
-- Ventana principal sin marco nativo: barra de título propia, arrastre, minimizar, maximizar, restaurar y cerrar; F11 alterna maximización. Zonas de redimensionado en bordes y esquinas. Los diálogos conservan controles del sistema. Verificación visual y de maximización/restauración en Linux; falta Windows.
-- Tema plano y sobrio, botones de acción compactos que se redistribuyen con el ancho, búsqueda salarial diferida 140 ms e índices SQLite para consultas. OCR limita hilos OpenMP y continúa en segundo plano durante su uso normal. No se eliminaron fichas, periodos, calendario, plantilla ni archivos históricos de V3.
-- El reconocimiento de imágenes continúa siendo local y editable; al repetir OCR se pregunta si se quiere añadir o reemplazar. No se muestra índice de confianza. No se descuenta un registro dudoso o vacío. Se mantiene la revisión explícita de turnos que cruzan medianoche y refrigerios.
-- Se corrigió la restauración para admitir respaldos de versión 3. El esquema continúa en versión 3; se crean índices adicionales al iniciar.
-- `verification.py`: pruebas de integración con imagen ficticia y opcionalmente el Excel original; bases temporales independientes. `verificar_windows.ps1` / `.bat`: lanza el EXE y exige informe y código de salida correcto; `build_windows.bat` ejecuta la prueba ficticia después de compilar. GitHub Actions permite compilar y verificar el EXE ficticio sin subir datos reales. No se ha ejecutado Windows aquí.
-- La plantilla V3 sigue siendo compatible. Consulte `PRUEBAS_V4.md` para límites y resultados. No se promete que el OCR reconozca cualquier software biométrico ni cumplimiento normativo automático.

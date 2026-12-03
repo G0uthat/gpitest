@@ -1,0 +1,379 @@
+import React, { createContext, useContext, useEffect, useState, useCallback, useRef } from 'react';
+import type { AppDatabase, ModuleName } from './types';
+import { MONTHS } from './types';
+import { createSeedDatabase } from './seed';
+import { syncOfficialHolidays } from './holidays';
+
+const STORAGE_KEY = 'gpi_ercon_web_db_v54';
+const SESSION_UNLOCK_KEY = 'gpi_ercon_session_unlocked_v1';
+
+function normalizeDatabase(parsed: AppDatabase): AppDatabase {
+  return {
+    ...parsed,
+    years: Array.isArray(parsed.years) ? parsed.years : [],
+    settings: {
+      theme: parsed.settings?.theme === 'light' ? 'light' : 'dark',
+      hoverHelp: parsed.settings?.hoverHelp ?? true,
+      passwordHash: parsed.settings?.passwordHash ?? '',
+      passwordPromptCompleted: parsed.settings?.passwordPromptCompleted,
+      holidays: Array.isArray(parsed.settings?.holidays) ? parsed.settings.holidays : [],
+      holidaysSyncedAt: parsed.settings?.holidaysSyncedAt,
+      holidaysSource: parsed.settings?.holidaysSource,
+    },
+  };
+}
+
+function loadDatabase(): AppDatabase {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as AppDatabase;
+      if (parsed && Array.isArray(parsed.periods) && Array.isArray(parsed.pays)) {
+        return normalizeDatabase(parsed);
+      }
+    }
+  } catch {
+    // Fallback to seed
+  }
+  return createSeedDatabase();
+}
+
+export interface ConfirmState {
+  title: string;
+  message: string;
+  confirmLabel?: string;
+  cancelLabel?: string;
+  danger?: boolean;
+  onConfirm: () => void;
+}
+
+export interface ToastItem {
+  id: number;
+  text: string;
+  tone: 'success' | 'warning' | 'danger' | 'neutral';
+}
+
+interface AppContextValue {
+  db: AppDatabase;
+  mutate: (fn: (draft: AppDatabase) => void) => void;
+  replaceDb: (next: AppDatabase) => void;
+  module: ModuleName;
+  setModule: (m: ModuleName) => void;
+  company: string;
+  setCompany: (c: string) => void;
+  year: number;
+  setYear: (y: number) => void;
+  pid: number | null;
+  setPid: (id: number | null) => void;
+  selectPeriod: (y: number, periodId: number | null) => void;
+  statusMessage: string;
+  notify: (msg: string) => void;
+  toast: (text: string, tone?: ToastItem['tone']) => void;
+  toasts: ToastItem[];
+  confirm: (opts: ConfirmState) => void;
+  confirmState: ConfirmState | null;
+  closeConfirm: () => void;
+  alertError: (title: string, err: unknown) => void;
+  errorModal: { title: string; message: string } | null;
+  closeErrorModal: () => void;
+  recentTrash: { table: 'pagos' | 'asistencia' | 'ajustes' | 'documentos' | 'periodos'; id: string }[];
+  setRecentTrash: React.Dispatch<
+    React.SetStateAction<
+      { table: 'pagos' | 'asistencia' | 'ajustes' | 'documentos' | 'periodos'; id: string }[]
+    >
+  >;
+  payrollColumns: string[];
+  setPayrollColumns: (cols: string[]) => void;
+  selectedPayId: string | null;
+  setSelectedPayId: (id: string | null) => void;
+  selectedAttendancePayId: string | null;
+  setSelectedAttendancePayId: (id: string | null) => void;
+  reviewPayId: string | null;
+  setReviewPayId: (id: string | null) => void;
+  reviewQueue: string[];
+  setReviewQueue: (ids: string[]) => void;
+  tourOpen: boolean;
+  setTourOpen: (open: boolean) => void;
+  tourStartModule: ModuleName | null;
+  startTour: (focusModule?: ModuleName | null) => void;
+  commandOpen: boolean;
+  setCommandOpen: React.Dispatch<React.SetStateAction<boolean>>;
+  newMonthModalOpen: boolean;
+  setNewMonthModalOpen: (open: boolean) => void;
+  helpModalOpen: boolean;
+  setHelpModalOpen: (open: boolean) => void;
+  shortcutsModalOpen: boolean;
+  setShortcutsModalOpen: (open: boolean) => void;
+  unlocked: boolean;
+  setUnlocked: (u: boolean) => void;
+  holidaysLoading: boolean;
+  refreshHolidays: (showFeedback?: boolean) => Promise<void>;
+}
+
+const AppContext = createContext<AppContextValue | null>(null);
+
+export const DEFAULT_PAYROLL_COLUMNS = [
+  'Apellidos',
+  'Nombres',
+  'Empresa',
+  'Régimen',
+  'A pagar',
+  'Estado',
+  'Validación',
+];
+
+export const ALL_PAYROLL_COLUMNS = [
+  'Apellidos',
+  'Nombres',
+  'Empresa',
+  'Régimen',
+  'Proyecto',
+  'Sueldo',
+  'Descuento',
+  'Adicional',
+  'A pagar',
+  'Estado',
+  'Validación',
+  'Periodo',
+  'Cargo',
+  'Estado laboral',
+  'DNI',
+];
+
+export function AppProvider({ children }: { children: React.ReactNode }) {
+  const [db, setDb] = useState<AppDatabase>(() => loadDatabase());
+  const [module, setModule] = useState<ModuleName>('Inicio');
+  const [company, setCompany] = useState<string>('Todas');
+
+  const [year, setYear] = useState<number>(() => {
+    const active = db.periods.filter((p) => !p.eliminado);
+    const nov = active.find((p) => p.anio === 2026 && p.mes === 'Noviembre');
+    if (nov) return nov.anio;
+    return active[active.length - 1]?.anio ?? 2026;
+  });
+
+  const [pid, setPid] = useState<number | null>(() => {
+    const active = db.periods.filter((p) => !p.eliminado);
+    const nov = active.find((p) => p.anio === 2026 && p.mes === 'Noviembre');
+    if (nov) return nov.id;
+    return active[active.length - 1]?.id ?? null;
+  });
+
+  const [statusMessage, setStatusMessage] = useState<string>('Listo');
+  const [toasts, setToasts] = useState<ToastItem[]>([]);
+  const [confirmState, setConfirmState] = useState<ConfirmState | null>(null);
+  const [errorModal, setErrorModal] = useState<{ title: string; message: string } | null>(null);
+  const [recentTrash, setRecentTrash] = useState<
+    { table: 'pagos' | 'asistencia' | 'ajustes' | 'documentos' | 'periodos'; id: string }[]
+  >([]);
+  const [payrollColumns, setPayrollColumns] = useState<string[]>(DEFAULT_PAYROLL_COLUMNS);
+  const [selectedPayId, setSelectedPayId] = useState<string | null>(null);
+  const [selectedAttendancePayId, setSelectedAttendancePayId] = useState<string | null>(null);
+  const [reviewPayId, setReviewPayId] = useState<string | null>(null);
+  const [reviewQueue, setReviewQueue] = useState<string[]>([]);
+  const [tourOpen, setTourOpen] = useState<boolean>(false);
+  const [tourStartModule, setTourStartModule] = useState<ModuleName | null>(null);
+  const [commandOpen, setCommandOpen] = useState<boolean>(false);
+  const [newMonthModalOpen, setNewMonthModalOpen] = useState<boolean>(false);
+  const [helpModalOpen, setHelpModalOpen] = useState<boolean>(false);
+  const [shortcutsModalOpen, setShortcutsModalOpen] = useState<boolean>(false);
+  const [unlocked, setUnlockedState] = useState<boolean>(() => {
+    if (!db.settings.passwordHash) return true;
+    try {
+      return sessionStorage.getItem(SESSION_UNLOCK_KEY) === '1';
+    } catch {
+      return false;
+    }
+  });
+
+  const setUnlocked = useCallback((nextUnlocked: boolean) => {
+    setUnlockedState(nextUnlocked);
+    try {
+      if (nextUnlocked) sessionStorage.setItem(SESSION_UNLOCK_KEY, '1');
+      else sessionStorage.removeItem(SESSION_UNLOCK_KEY);
+    } catch {
+      // Ignore storage error
+    }
+  }, []);
+
+  useEffect(() => {
+    document.documentElement.setAttribute('data-theme', db.settings.theme);
+    if (db.settings.theme === 'dark') {
+      document.documentElement.classList.add('dark');
+    } else {
+      document.documentElement.classList.remove('dark');
+    }
+  }, [db.settings.theme]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(db));
+    } catch {
+      // Ignore quota errors
+    }
+  }, [db]);
+
+  const [holidaysLoading, setHolidaysLoading] = useState<boolean>(false);
+
+  const dbRef = useRef<AppDatabase>(db);
+  dbRef.current = db;
+
+  const mutate = useCallback((fn: (draft: AppDatabase) => void) => {
+    const draft: AppDatabase = JSON.parse(JSON.stringify(dbRef.current));
+    fn(draft);
+    dbRef.current = draft;
+    setDb(draft);
+  }, []);
+
+  const replaceDb = useCallback((nextRaw: AppDatabase) => {
+    const next = normalizeDatabase(nextRaw);
+    dbRef.current = next;
+    setDb(next);
+    setUnlocked(!next.settings.passwordHash);
+    const active = next.periods.filter((p) => !p.eliminado);
+    active.sort(
+      (a, b) =>
+        a.anio - b.anio ||
+        MONTHS.indexOf(a.mes as (typeof MONTHS)[number]) -
+          MONTHS.indexOf(b.mes as (typeof MONTHS)[number])
+    );
+    const last = active[active.length - 1] || null;
+    setPid(last ? last.id : null);
+    setYear(last ? last.anio : next.years[0] ?? 2026);
+  }, []);
+
+  const selectPeriod = useCallback((y: number, periodId: number | null) => {
+    setYear(y);
+    setPid(periodId);
+    setSelectedPayId(null);
+  }, []);
+
+  const startTour = useCallback((focusModule: ModuleName | null = null) => {
+    setTourStartModule(focusModule);
+    setTourOpen(true);
+  }, []);
+
+  const toast = useCallback((text: string, tone: ToastItem['tone'] = 'success') => {
+    const id = Date.now() + Math.random();
+    setToasts((prev) => [...prev, { id, text, tone }]);
+    setTimeout(() => {
+      setToasts((prev) => prev.filter((t) => t.id !== id));
+    }, 3200);
+  }, []);
+
+  const confirm = useCallback((opts: ConfirmState) => {
+    setConfirmState(opts);
+  }, []);
+
+  const closeConfirm = useCallback(() => {
+    setConfirmState(null);
+  }, []);
+
+  const alertError = useCallback((title: string, err: unknown) => {
+    const msg = err instanceof Error ? err.message : String(err);
+    setErrorModal({ title, message: msg });
+  }, []);
+
+  const closeErrorModal = useCallback(() => {
+    setErrorModal(null);
+  }, []);
+
+  const refreshHolidays = useCallback(
+    async (showFeedback = false) => {
+      setHolidaysLoading(true);
+      try {
+        const nowY = new Date().getFullYear();
+        const targetYears = Array.from(
+          new Set([nowY, nowY + 1, ...dbRef.current.years])
+        );
+        const res = await syncOfficialHolidays(targetYears);
+        if (res.holidays.length > 0) {
+          mutate((d) => {
+            d.settings.holidays = res.holidays;
+            d.settings.holidaysSyncedAt = res.syncedAt;
+            d.settings.holidaysSource = res.source;
+          });
+          if (showFeedback) {
+            toast(`Feriados actualizados (${res.source})`);
+          }
+        }
+      } catch {
+        if (showFeedback) {
+          toast('No se pudo conectar con gob.pe', 'warning');
+        }
+      } finally {
+        setHolidaysLoading(false);
+      }
+    },
+    [mutate, toast]
+  );
+
+  useEffect(() => {
+    void refreshHolidays(false);
+  }, [refreshHolidays]);
+
+  return (
+    <AppContext.Provider
+      value={{
+        db,
+        mutate,
+        replaceDb,
+        module,
+        setModule,
+        company,
+        setCompany,
+        year,
+        setYear,
+        pid,
+        setPid,
+        selectPeriod,
+        statusMessage,
+        notify: setStatusMessage,
+        toast,
+        toasts,
+        confirm,
+        confirmState,
+        closeConfirm,
+        alertError,
+        errorModal,
+        closeErrorModal,
+        recentTrash,
+        setRecentTrash,
+        payrollColumns,
+        setPayrollColumns,
+        selectedPayId,
+        setSelectedPayId,
+        selectedAttendancePayId,
+        setSelectedAttendancePayId,
+        reviewPayId,
+        setReviewPayId,
+        reviewQueue,
+        setReviewQueue,
+        tourOpen,
+        setTourOpen,
+        tourStartModule,
+        startTour,
+        commandOpen,
+        setCommandOpen,
+        newMonthModalOpen,
+        setNewMonthModalOpen,
+        helpModalOpen,
+        setHelpModalOpen,
+        shortcutsModalOpen,
+        setShortcutsModalOpen,
+        unlocked,
+        setUnlocked,
+        holidaysLoading,
+        refreshHolidays,
+      }}
+    >
+      {children}
+    </AppContext.Provider>
+  );
+}
+
+export function useApp(): AppContextValue {
+  const ctx = useContext(AppContext);
+  if (!ctx) throw new Error('useApp must be used inside AppProvider');
+  return ctx;
+}
