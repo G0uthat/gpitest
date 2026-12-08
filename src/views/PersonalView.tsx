@@ -1,26 +1,66 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import { Download, FolderOpen, Plus, Search, Trash2, Upload } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Camera,
+  Download,
+  Edit3,
+  Eye,
+  FileText,
+  FolderOpen,
+  LayoutGrid,
+  List,
+  Lock,
+  Plus,
+  Search,
+  ShieldCheck,
+  Table2,
+  Trash2,
+  Upload,
+} from 'lucide-react';
+import {
+  MONTHS,
+  type PayLink,
+  type WorkerDocumentCategory,
+  type WorkerDocumentMeta,
+} from '../types';
 import { useApp } from '../store';
 import {
   addAudit,
+  applyWorkerRegimesToOpenPeriods,
   checkDateInPeriod,
   deleteOrRestoreItem,
   deletePerson,
   getWritablePay,
+  periodYm,
   uid,
 } from '../services';
-import { dec, moneyStr } from '../motor';
+import { dec, formatMoney, moneyStr } from '../motor';
 import { exportTemplateV3 } from '../excel';
+import {
+  deleteProtectedFile,
+  readProtectedFileAsBlobUrl,
+  saveProtectedFile,
+  sha256HexBytes,
+} from '../vault';
 import { Button, Modal, StatusBadge } from '../components/UI';
 import { CompanyLogo, KNOWN_COMPANIES } from '../components/CompanyLogo';
 
 type ProfileTab =
   | 'Datos personales'
-  | 'Vínculos'
+  | 'Sueldos (Planilla / RH)'
   | 'Asistencia'
   | 'Justificaciones'
   | 'Documentos'
   | 'Cumpleaños';
+
+type PersonalViewMode = 'cards' | 'names' | 'table';
+
+const DOC_CATEGORIES: WorkerDocumentCategory[] = [
+  'DNI',
+  'CV',
+  'Contrato',
+  'Certificado',
+  'Otro',
+];
 
 function safeJson<T>(raw: string | undefined, fallback: T): T {
   try {
@@ -28,6 +68,64 @@ function safeJson<T>(raw: string | undefined, fallback: T): T {
   } catch {
     return fallback;
   }
+}
+
+function getInitials(apellidos: string, nombres: string): string {
+  const a = apellidos.trim()[0] || '';
+  const n = nombres.trim()[0] || '';
+  return (a + n).toUpperCase() || 'TR';
+}
+
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+async function resizeWorkerPhotoToJpeg(file: File): Promise<string> {
+  if (!file.type.startsWith('image/')) {
+    throw new Error('Selecciona una imagen válida (JPG, PNG o WEBP).');
+  }
+  if (file.size > 15 * 1024 * 1024) {
+    throw new Error('La imagen supera el límite de 15 MB.');
+  }
+  const dataUrl = await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () =>
+      typeof reader.result === 'string'
+        ? resolve(reader.result)
+        : reject(new Error('No se pudo leer la imagen.'));
+    reader.onerror = () => reject(new Error('Error leyendo el archivo de imagen.'));
+    reader.readAsDataURL(file);
+  });
+
+  return new Promise<string>((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => {
+      try {
+        const maxSide = 360;
+        const w = img.naturalWidth || img.width || 256;
+        const h = img.naturalHeight || img.height || 256;
+        const scale = Math.min(1, maxSide / Math.max(w, h));
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.max(1, Math.round(w * scale));
+        canvas.height = Math.max(1, Math.round(h * scale));
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          resolve(dataUrl);
+          return;
+        }
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        resolve(canvas.toDataURL('image/jpeg', 0.82));
+      } catch (err) {
+        reject(err);
+      }
+    };
+    img.onerror = () => reject(new Error('Imagen inválida o dañada.'));
+    img.src = dataUrl;
+  });
 }
 
 export function PersonalView({
@@ -50,12 +148,18 @@ export function PersonalView({
     toast,
     alertError,
     confirm,
+    requestWorkerAuth,
+    recordWorkerLog,
   } = useApp();
 
   const [search, setSearch] = useState('');
+  const [viewMode, setViewMode] = useState<PersonalViewMode>('cards');
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [profilePersonId, setProfilePersonId] = useState<string | null>(null);
   const [tab, setTab] = useState<ProfileTab>('Datos personales');
+
+  const photoInputRef = useRef<HTMLInputElement>(null);
+  const docInputRef = useRef<HTMLInputElement>(null);
 
   const [newPersonOpen, setNewPersonOpen] = useState(false);
   const [personForm, setPersonForm] = useState({
@@ -67,7 +171,26 @@ export function PersonalView({
   });
   const [editingPersonId, setEditingPersonId] = useState<string | null>(null);
 
+  // Planilla + RH quick setup forms
+  const [planillaDraft, setPlanillaDraft] = useState({
+    empresa: 'GPI',
+    cargo: '',
+    proyecto: '',
+    sueldo: '',
+  });
+  const [rhDraft, setRhDraft] = useState({
+    empresa: 'GPI',
+    cargo: '',
+    proyecto: '',
+    sueldo: '',
+    modo: 'mes' as 'mes' | 'rango' | 'permanente',
+    desde: '',
+    hasta: '',
+  });
+
+  // Add / Edit individual link modal
   const [addLinkOpen, setAddLinkOpen] = useState(false);
+  const [editingLinkId, setEditingLinkId] = useState<string | null>(null);
   const [linkForm, setLinkForm] = useState({
     empresa: 'GPI',
     regimen: 'Planilla',
@@ -97,12 +220,35 @@ export function PersonalView({
     estado: 'Pendiente' as 'Pendiente' | 'Aprobada' | 'Rechazada',
   });
 
+  // Protected worker documents (PDF / Image)
+  const [docCategory, setDocCategory] = useState<WorkerDocumentCategory>('DNI');
+  const [docPreview, setDocPreview] = useState<{
+    meta: WorkerDocumentMeta;
+    blobUrl: string;
+  } | null>(null);
+
   const activeProfileId = externalPersonId || profilePersonId;
   useEffect(() => {
     if (externalPersonId) setTab('Datos personales');
   }, [externalPersonId]);
 
+  useEffect(() => {
+    return () => {
+      if (docPreview?.blobUrl) {
+        URL.revokeObjectURL(docPreview.blobUrl);
+      }
+    };
+  }, [docPreview]);
+
+  const closeDocPreview = () => {
+    if (docPreview?.blobUrl) {
+      URL.revokeObjectURL(docPreview.blobUrl);
+    }
+    setDocPreview(null);
+  };
+
   const closeProfile = () => {
+    closeDocPreview();
     setProfilePersonId(null);
     onClearExternalPerson();
   };
@@ -110,14 +256,28 @@ export function PersonalView({
   const peopleList = useMemo(() => {
     const q = search.trim().toLowerCase();
     return [...db.people]
-      .sort((a, b) => `${a.apellidos} ${a.nombres}`.localeCompare(`${b.apellidos} ${b.nombres}`))
-      .filter((p) => !q || `${p.apellidos} ${p.nombres} ${p.dni}`.toLowerCase().includes(q))
+      .sort((a, b) =>
+        `${a.apellidos} ${a.nombres}`.localeCompare(`${b.apellidos} ${b.nombres}`)
+      )
+      .filter(
+        (p) =>
+          !q || `${p.apellidos} ${p.nombres} ${p.dni}`.toLowerCase().includes(q)
+      )
       .map((p) => {
         const prof = db.profiles.find((f) => f.persona === p.id);
-        const count = db.pays.filter(
+        const monthLinks = db.pays.filter(
           (x) => x.persona === p.id && x.periodo === pid && !x.eliminado
+        );
+        const docsCount = (db.workerDocs || []).filter(
+          (d) => d.persona === p.id
         ).length;
-        return { person: p, profile: prof, monthCount: count };
+        return {
+          person: p,
+          profile: prof,
+          monthLinks,
+          monthCount: monthLinks.length,
+          docsCount,
+        };
       });
   }, [db, pid, search]);
 
@@ -137,11 +297,69 @@ export function PersonalView({
     : [];
   const currentMonthLinks = personLinks.filter((p) => p.periodo === pid);
   const currentPeriod = db.periods.find((p) => p.id === pid && !p.eliminado);
+  const workerVaultDocs = useMemo(
+    () =>
+      activePerson
+        ? (db.workerDocs || [])
+            .filter((d) => d.persona === activePerson.id)
+            .sort((a, b) => b.fechaSubida.localeCompare(a.fechaSubida))
+        : [],
+    [db.workerDocs, activePerson]
+  );
+
+  // Sync quick Planilla & RH form drafts whenever switching worker/profile
+  useEffect(() => {
+    if (!activePerson) return;
+    const planillaLink =
+      currentMonthLinks.find((l) => /planilla/i.test(l.regimen)) ||
+      personLinks.find((l) => /planilla/i.test(l.regimen));
+    const rhLink =
+      currentMonthLinks.find((l) => /\brh\b|honorario/i.test(l.regimen)) ||
+      personLinks.find((l) => /\brh\b|honorario/i.test(l.regimen));
+
+    const pCfg = activeProfile?.planillaFija;
+    setPlanillaDraft({
+      empresa: pCfg?.empresa || planillaLink?.empresa || 'GPI',
+      cargo: pCfg?.cargo ?? planillaLink?.cargo ?? '',
+      proyecto: pCfg?.proyecto ?? planillaLink?.proyecto ?? '',
+      sueldo: pCfg?.sueldo ?? planillaLink?.sueldo ?? '',
+    });
+
+    const rCfg = activeProfile?.rhConfig;
+    const mIdx = currentPeriod
+      ? MONTHS.indexOf(currentPeriod.mes as (typeof MONTHS)[number]) + 1
+      : 1;
+    const defaultStart = currentPeriod
+      ? `${currentPeriod.anio}-${String(Math.max(1, mIdx)).padStart(2, '0')}-01`
+      : '';
+    const defaultEnd = currentPeriod
+      ? `${currentPeriod.anio}-${String(Math.max(1, mIdx)).padStart(2, '0')}-${String(
+          new Date(currentPeriod.anio, Math.max(1, mIdx), 0).getDate()
+        ).padStart(2, '0')}`
+      : '';
+
+    setRhDraft({
+      empresa: rCfg?.empresa || rhLink?.empresa || 'GPI',
+      cargo: rCfg?.cargo ?? rhLink?.cargo ?? '',
+      proyecto: rCfg?.proyecto ?? rhLink?.proyecto ?? '',
+      sueldo: rCfg?.sueldo ?? rhLink?.sueldo ?? '',
+      modo: rCfg?.modo || 'mes',
+      desde: rCfg?.desde || defaultStart,
+      hasta: rCfg?.hasta || defaultEnd,
+    });
+  }, [activePerson?.id, activeProfile?.planillaFija, activeProfile?.rhConfig, pid]);
+
+  const combinedMonthTotal = useMemo(
+    () => currentMonthLinks.reduce((acc, l) => acc + dec(l.sueldo), 0),
+    [currentMonthLinks]
+  );
 
   const handleSavePerson = (e: React.FormEvent) => {
     e.preventDefault();
     try {
-      if (!personForm.apellidos.trim() || !personForm.nombres.trim()) {
+      const apellidos = personForm.apellidos.trim();
+      const nombres = personForm.nombres.trim();
+      if (!apellidos || !nombres) {
         throw new Error('Completa nombres y apellidos');
       }
       if (personForm.nacimiento) {
@@ -159,83 +377,398 @@ export function PersonalView({
       ) {
         throw new Error('DNI ya registrado');
       }
-      mutate((d) => {
-        const id = editingPersonId || uid();
-        if (editingPersonId) {
-          const p = d.people.find((x) => x.id === id);
-          if (p) {
-            p.apellidos = personForm.apellidos.trim();
-            p.nombres = personForm.nombres.trim();
-            p.dni = dni;
-          }
-        } else {
-          d.people.push({
-            id,
-            dni,
-            apellidos: personForm.apellidos.trim(),
-            nombres: personForm.nombres.trim(),
+
+      const fullName = `${apellidos} ${nombres}`.trim();
+      const isEdit = Boolean(editingPersonId);
+      const targetId = editingPersonId || uid();
+
+      requestWorkerAuth(
+        isEdit ? `Editar datos de ${fullName}` : `Crear ficha de ${fullName}`,
+        async () => {
+          mutate((d) => {
+            if (isEdit) {
+              const p = d.people.find((x) => x.id === targetId);
+              if (p) {
+                p.apellidos = apellidos;
+                p.nombres = nombres;
+                p.dni = dni;
+              }
+            } else {
+              d.people.push({
+                id: targetId,
+                dni,
+                apellidos,
+                nombres,
+              });
+            }
+            const prof = d.profiles.find((f) => f.persona === targetId);
+            if (prof) {
+              prof.nacimiento = personForm.nacimiento;
+              prof.observaciones = personForm.observaciones;
+            } else {
+              d.profiles.push({
+                persona: targetId,
+                nacimiento: personForm.nacimiento,
+                observaciones: personForm.observaciones,
+              });
+            }
+            addAudit(d, isEdit ? 'Actualizar ficha' : 'Nueva ficha', targetId);
           });
-        }
-        const prof = d.profiles.find((f) => f.persona === id);
-        if (prof) {
-          prof.nacimiento = personForm.nacimiento;
-          prof.observaciones = personForm.observaciones;
-        } else {
-          d.profiles.push({
-            persona: id,
-            nacimiento: personForm.nacimiento,
-            observaciones: personForm.observaciones,
+          await recordWorkerLog({
+            accion: isEdit ? 'Editar ficha personal' : 'Crear ficha personal',
+            trabajador: fullName,
+            personaId: targetId,
+            detalle: `DNI: ${dni || 'Sin DNI'}${personForm.observaciones ? ` · Obs: ${personForm.observaciones}` : ''}`,
           });
+          setNewPersonOpen(false);
+          setEditingPersonId(null);
+          toast('Ficha guardada');
         }
-        addAudit(d, editingPersonId ? 'Actualizar ficha' : 'Nueva ficha', id);
-      });
-      setNewPersonOpen(false);
-      setEditingPersonId(null);
-      toast('Ficha guardada');
+      );
     } catch (err) {
       alertError('Ficha personal', err);
     }
   };
 
-  const handleAddLink = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!activePerson || !pid || !currentPeriod || currentPeriod.cerrado) {
-      alertError('Vínculo', 'Selecciona un periodo abierto.');
-      return;
-    }
+  const handlePhotoSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !activePerson) return;
     try {
-      if (!linkForm.empresa.trim() || !linkForm.regimen.trim() || !linkForm.sueldo || dec(linkForm.sueldo) < 0) {
+      const resizedJpeg = await resizeWorkerPhotoToJpeg(file);
+      const fullName = `${activePerson.apellidos} ${activePerson.nombres}`.trim();
+      const targetId = activePerson.id;
+
+      requestWorkerAuth(`Actualizar foto de ${fullName}`, async () => {
+        mutate((d) => {
+          const prof = d.profiles.find((f) => f.persona === targetId);
+          if (prof) {
+            prof.foto = resizedJpeg;
+          } else {
+            d.profiles.push({
+              persona: targetId,
+              nacimiento: '',
+              observaciones: '',
+              foto: resizedJpeg,
+            });
+          }
+          addAudit(d, 'Actualizar fotografía', targetId);
+        });
+        await recordWorkerLog({
+          accion: 'Actualizar foto de trabajador',
+          trabajador: fullName,
+          personaId: targetId,
+          detalle: `Archivo: ${file.name} (${formatBytes(file.size)})`,
+        });
+        toast('Fotografía guardada');
+      });
+    } catch (err) {
+      alertError('Fotografía', err);
+    }
+  };
+
+  const handleRemovePhoto = () => {
+    if (!activePerson || !activeProfile?.foto) return;
+    const fullName = `${activePerson.apellidos} ${activePerson.nombres}`.trim();
+    const targetId = activePerson.id;
+    requestWorkerAuth(`Quitar foto de ${fullName}`, async () => {
+      mutate((d) => {
+        const prof = d.profiles.find((f) => f.persona === targetId);
+        if (prof) delete prof.foto;
+        addAudit(d, 'Retirar fotografía', targetId);
+      });
+      await recordWorkerLog({
+        accion: 'Eliminar foto de trabajador',
+        trabajador: fullName,
+        personaId: targetId,
+        detalle: 'Fotografía retirada de la ficha',
+      });
+      toast('Fotografía retirada');
+    });
+  };
+
+  const handleSavePlanillaConfig = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activePerson) return;
+    try {
+      if (!planillaDraft.empresa.trim() || planillaDraft.sueldo === '' || dec(planillaDraft.sueldo) < 0) {
+        throw new Error('Completa empresa y un sueldo de Planilla válido.');
+      }
+      const fullName = `${activePerson.apellidos} ${activePerson.nombres}`.trim();
+      const targetId = activePerson.id;
+      const cleanSueldo = moneyStr(planillaDraft.sueldo);
+
+      requestWorkerAuth(
+        `Guardar Planilla permanente de ${fullName} (S/ ${cleanSueldo})`,
+        async () => {
+          let syncStats = { created: 0, updated: 0 };
+          mutate((d) => {
+            let prof = d.profiles.find((f) => f.persona === targetId);
+            if (!prof) {
+              prof = { persona: targetId, nacimiento: '', observaciones: '' };
+              d.profiles.push(prof);
+            }
+            prof.planillaFija = {
+              activo: true,
+              empresa: planillaDraft.empresa.trim(),
+              cargo: planillaDraft.cargo.trim(),
+              proyecto: planillaDraft.proyecto.trim(),
+              sueldo: cleanSueldo,
+              desdePeriodo: currentPeriod ? periodYm(currentPeriod) : undefined,
+            };
+            syncStats = applyWorkerRegimesToOpenPeriods(d, targetId, 'Planilla', pid);
+            addAudit(
+              d,
+              'Configurar Planilla fija',
+              `${fullName}: ${planillaDraft.empresa.trim()} S/ ${cleanSueldo}`
+            );
+          });
+          await recordWorkerLog({
+            accion: 'Configurar Planilla permanente',
+            trabajador: fullName,
+            personaId: targetId,
+            detalle: `${planillaDraft.empresa.trim()} · S/ ${cleanSueldo} · Cargo: ${planillaDraft.cargo.trim() || '—'} · Aplicado a ${syncStats.created + syncStats.updated} periodo(s)`,
+          });
+          toast('Planilla permanente guardada y aplicada');
+        }
+      );
+    } catch (err) {
+      alertError('Planilla permanente', err);
+    }
+  };
+
+  const handleRemovePlanillaConfig = () => {
+    if (!activePerson) return;
+    const fullName = `${activePerson.apellidos} ${activePerson.nombres}`.trim();
+    const targetId = activePerson.id;
+    requestWorkerAuth(`Quitar Planilla permanente de ${fullName}`, async () => {
+      mutate((d) => {
+        const prof = d.profiles.find((f) => f.persona === targetId);
+        if (prof?.planillaFija) {
+          prof.planillaFija.activo = false;
+        }
+        if (pid) {
+          const openPlanilla = d.pays.find(
+            (p) =>
+              p.periodo === pid &&
+              !p.eliminado &&
+              p.persona === targetId &&
+              p.regimen.trim().toLowerCase() === 'planilla' &&
+              (p.estado || '').toUpperCase() !== 'PAGADO'
+          );
+          if (openPlanilla) {
+            deleteOrRestoreItem(d, 'pagos', openPlanilla.id, false);
+          }
+        }
+        addAudit(d, 'Quitar Planilla fija', fullName);
+      });
+      await recordWorkerLog({
+        accion: 'Quitar Planilla permanente',
+        trabajador: fullName,
+        personaId: targetId,
+        detalle: currentPeriod
+          ? `Desactivada desde ${currentPeriod.mes} ${currentPeriod.anio}`
+          : 'Planilla fija desactivada',
+      });
+      toast('Planilla permanente retirada');
+    });
+  };
+
+  const handleSaveRhConfig = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activePerson) return;
+    try {
+      if (!rhDraft.empresa.trim() || rhDraft.sueldo === '' || dec(rhDraft.sueldo) < 0) {
+        throw new Error('Completa empresa y un sueldo RH válido.');
+      }
+      if (rhDraft.modo === 'mes' && (!pid || !currentPeriod || currentPeriod.cerrado)) {
+        throw new Error('Selecciona un periodo abierto para asignar RH solo a este mes.');
+      }
+      if (rhDraft.modo === 'rango') {
+        if (!rhDraft.desde || !rhDraft.hasta) {
+          throw new Error('Indica fecha Desde y Hasta para la duración del RH.');
+        }
+        if (rhDraft.desde > rhDraft.hasta) {
+          throw new Error('La fecha Desde no puede ser posterior a Hasta.');
+        }
+      }
+      const fullName = `${activePerson.apellidos} ${activePerson.nombres}`.trim();
+      const targetId = activePerson.id;
+      const cleanSueldo = moneyStr(rhDraft.sueldo);
+      const durationDesc =
+        rhDraft.modo === 'mes'
+          ? `Solo ${currentPeriod?.mes || ''} ${currentPeriod?.anio || ''}`.trim()
+          : rhDraft.modo === 'rango'
+            ? `Del ${rhDraft.desde} al ${rhDraft.hasta}`
+            : 'Permanente hasta retirar';
+
+      requestWorkerAuth(
+        `Guardar RH de ${fullName} (S/ ${cleanSueldo} · ${durationDesc})`,
+        async () => {
+          let syncStats = { created: 0, updated: 0 };
+          mutate((d) => {
+            let prof = d.profiles.find((f) => f.persona === targetId);
+            if (!prof) {
+              prof = { persona: targetId, nacimiento: '', observaciones: '' };
+              d.profiles.push(prof);
+            }
+            prof.rhConfig = {
+              activo: true,
+              empresa: rhDraft.empresa.trim(),
+              cargo: rhDraft.cargo.trim(),
+              proyecto: rhDraft.proyecto.trim(),
+              sueldo: cleanSueldo,
+              modo: rhDraft.modo,
+              desde: rhDraft.modo === 'rango' ? rhDraft.desde : undefined,
+              hasta: rhDraft.modo === 'rango' ? rhDraft.hasta : undefined,
+              periodoUnico: rhDraft.modo === 'mes' && pid ? pid : undefined,
+            };
+            syncStats = applyWorkerRegimesToOpenPeriods(d, targetId, 'RH', pid);
+            addAudit(
+              d,
+              'Configurar RH',
+              `${fullName}: ${rhDraft.empresa.trim()} S/ ${cleanSueldo} (${durationDesc})`
+            );
+          });
+          await recordWorkerLog({
+            accion: 'Configurar sueldo RH',
+            trabajador: fullName,
+            personaId: targetId,
+            detalle: `${rhDraft.empresa.trim()} · S/ ${cleanSueldo} · ${durationDesc} · Aplicado a ${syncStats.created + syncStats.updated} periodo(s)`,
+          });
+          toast('RH guardado y aplicado');
+        }
+      );
+    } catch (err) {
+      alertError('Sueldo RH', err);
+    }
+  };
+
+  const handleRemoveRhConfig = () => {
+    if (!activePerson) return;
+    const fullName = `${activePerson.apellidos} ${activePerson.nombres}`.trim();
+    const targetId = activePerson.id;
+    requestWorkerAuth(`Quitar sueldo RH de ${fullName}`, async () => {
+      mutate((d) => {
+        const prof = d.profiles.find((f) => f.persona === targetId);
+        if (prof?.rhConfig) {
+          prof.rhConfig.activo = false;
+        }
+        if (pid) {
+          const openRh = d.pays.find(
+            (p) =>
+              p.periodo === pid &&
+              !p.eliminado &&
+              p.persona === targetId &&
+              /\brh\b|honorario/i.test(p.regimen) &&
+              (p.estado || '').toUpperCase() !== 'PAGADO'
+          );
+          if (openRh) {
+            deleteOrRestoreItem(d, 'pagos', openRh.id, false);
+          }
+        }
+        addAudit(d, 'Quitar RH', fullName);
+      });
+      await recordWorkerLog({
+        accion: 'Quitar sueldo RH',
+        trabajador: fullName,
+        personaId: targetId,
+        detalle: currentPeriod
+          ? `Retirado en ${currentPeriod.mes} ${currentPeriod.anio}`
+          : 'Configuración RH desactivada',
+      });
+      toast('RH retirado');
+    });
+  };
+
+  const handleSaveLinkModal = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activePerson) return;
+    try {
+      if (
+        !linkForm.empresa.trim() ||
+        !linkForm.regimen.trim() ||
+        !linkForm.sueldo ||
+        dec(linkForm.sueldo) < 0
+      ) {
         throw new Error('Completa empresa, régimen y sueldo válido');
       }
-      mutate((d) => {
-        const id = uid();
-        d.pays.push({
-          id,
-          periodo: pid,
-          persona: activePerson.id,
-          empresa: linkForm.empresa.trim(),
-          regimen: linkForm.regimen.trim(),
-          cargo: linkForm.cargo.trim(),
-          proyecto: linkForm.proyecto.trim(),
-          sueldo: moneyStr(linkForm.sueldo),
-          descuento: '0',
-          extra: '0',
-          monto: '',
-          estado: 'Pendiente',
-          datos: '{}',
-          regla: '',
-          eliminado: 0,
-          vinculo: id,
-          condicion: '',
-          estado_laboral: linkForm.estado_laboral.trim() || 'Activo',
-          importe_validado: 0,
-        });
-        addAudit(d, 'Crear vínculo', id);
-      });
-      setAddLinkOpen(false);
-      toast('Vínculo agregado al mes');
+      const fullName = `${activePerson.apellidos} ${activePerson.nombres}`.trim();
+      const targetPersonId = activePerson.id;
+      const cleanSueldo = moneyStr(linkForm.sueldo);
+
+      if (editingLinkId) {
+        const targetLinkId = editingLinkId;
+        requestWorkerAuth(
+          `Editar vínculo ${linkForm.empresa.trim()} (${linkForm.regimen.trim()}) de ${fullName}`,
+          async () => {
+            mutate((d) => {
+              const pay = getWritablePay(d, targetLinkId);
+              pay.empresa = linkForm.empresa.trim();
+              pay.regimen = linkForm.regimen.trim();
+              pay.cargo = linkForm.cargo.trim();
+              pay.proyecto = linkForm.proyecto.trim();
+              pay.sueldo = cleanSueldo;
+              pay.estado_laboral = linkForm.estado_laboral.trim() || 'Activo';
+              pay.importe_validado = 0;
+              addAudit(d, 'Editar vínculo desde ficha', pay.id);
+            });
+            await recordWorkerLog({
+              accion: 'Editar vínculo salarial',
+              trabajador: fullName,
+              personaId: targetPersonId,
+              detalle: `${linkForm.empresa.trim()} · ${linkForm.regimen.trim()} · S/ ${cleanSueldo}`,
+            });
+            setAddLinkOpen(false);
+            setEditingLinkId(null);
+            toast('Vínculo actualizado');
+          }
+        );
+      } else {
+        if (!pid || !currentPeriod || currentPeriod.cerrado) {
+          throw new Error('Selecciona un periodo abierto.');
+        }
+        requestWorkerAuth(
+          `Agregar vínculo ${linkForm.empresa.trim()} (${linkForm.regimen.trim()}) a ${fullName}`,
+          async () => {
+            mutate((d) => {
+              const id = uid();
+              d.pays.push({
+                id,
+                periodo: pid,
+                persona: targetPersonId,
+                empresa: linkForm.empresa.trim(),
+                regimen: linkForm.regimen.trim(),
+                cargo: linkForm.cargo.trim(),
+                proyecto: linkForm.proyecto.trim(),
+                sueldo: cleanSueldo,
+                descuento: '0',
+                extra: '0',
+                monto: '',
+                estado: 'Pendiente',
+                datos: '{}',
+                regla: '',
+                eliminado: 0,
+                vinculo: id,
+                condicion: '',
+                estado_laboral: linkForm.estado_laboral.trim() || 'Activo',
+                importe_validado: 0,
+              });
+              addAudit(d, 'Crear vínculo', id);
+            });
+            await recordWorkerLog({
+              accion: 'Agregar vínculo salarial',
+              trabajador: fullName,
+              personaId: targetPersonId,
+              detalle: `${currentPeriod.mes} ${currentPeriod.anio} · ${linkForm.empresa.trim()} (${linkForm.regimen.trim()}) · S/ ${cleanSueldo}`,
+            });
+            setAddLinkOpen(false);
+            toast('Vínculo agregado al mes');
+          }
+        );
+      }
     } catch (err) {
-      alertError('Agregar vínculo', err);
+      alertError('Vínculo salarial', err);
     }
   };
 
@@ -264,20 +797,31 @@ export function PersonalView({
 
   const handleSaveBank = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!bankPayId) return;
-    try {
-      mutate((d) => {
-        const r = getWritablePay(d, bankPayId);
-        const data = safeJson<Record<string, any>>(r.datos, {});
-        data.banco = bankForm;
-        r.datos = JSON.stringify(data);
-        addAudit(d, 'Editar datos bancarios', r.id);
-      });
-      setBankPayId(null);
-      toast('Datos bancarios actualizados');
-    } catch (err) {
-      alertError('Datos bancarios', err);
-    }
+    if (!bankPayId || !activePerson) return;
+    const fullName = `${activePerson.apellidos} ${activePerson.nombres}`.trim();
+    const targetPersonId = activePerson.id;
+    const targetPayId = bankPayId;
+    requestWorkerAuth(`Actualizar datos bancarios de ${fullName}`, async () => {
+      try {
+        mutate((d) => {
+          const r = getWritablePay(d, targetPayId);
+          const data = safeJson<Record<string, any>>(r.datos, {});
+          data.banco = bankForm;
+          r.datos = JSON.stringify(data);
+          addAudit(d, 'Editar datos bancarios', r.id);
+        });
+        await recordWorkerLog({
+          accion: 'Editar datos bancarios',
+          trabajador: fullName,
+          personaId: targetPersonId,
+          detalle: `Vínculo #${targetPayId.slice(0, 8)} · Moneda ${bankForm.Moneda || 'PEN'}`,
+        });
+        setBankPayId(null);
+        toast('Datos bancarios actualizados');
+      } catch (err) {
+        alertError('Datos bancarios', err);
+      }
+    });
   };
 
   const handleSaveJust = (e: React.FormEvent) => {
@@ -320,52 +864,191 @@ export function PersonalView({
   };
 
   const handleDeletePerson = (personId: string, fullName: string) => {
-    confirm({
-      title: 'Eliminar ficha',
-      message: `¿Eliminar la ficha permanente de ${fullName}?`,
-      confirmLabel: 'Eliminar',
-      danger: true,
-      onConfirm: () => {
-        try {
-          mutate((d) => {
-            deletePerson(d, personId);
-          });
-          if (selectedId === personId) setSelectedId(null);
-          if (activeProfileId === personId) closeProfile();
-          toast('Ficha eliminada');
-        } catch (err) {
-          alertError('Eliminar ficha', err);
+    requestWorkerAuth(`Eliminar ficha permanente de ${fullName}`, async () => {
+      try {
+        const docsToDelete = (db.workerDocs || []).filter(
+          (w) => w.persona === personId
+        );
+        mutate((d) => {
+          deletePerson(d, personId);
+          d.workerDocs = (d.workerDocs || []).filter(
+            (w) => w.persona !== personId
+          );
+        });
+        for (const doc of docsToDelete) {
+          await deleteProtectedFile(doc.id);
         }
-      },
+        await recordWorkerLog({
+          accion: 'Eliminar ficha de trabajador',
+          trabajador: fullName,
+          personaId: personId,
+          detalle: `Ficha y ${docsToDelete.length} documento(s) del legajo eliminados`,
+        });
+        if (selectedId === personId) setSelectedId(null);
+        if (activeProfileId === personId) closeProfile();
+        toast('Ficha eliminada');
+      } catch (err) {
+        alertError('Eliminar ficha', err);
+      }
     });
   };
 
-  const handleTrashLink = (payId: string) => {
-    confirm({
-      title: 'Eliminar vínculo',
-      message: '¿Retirar este vínculo del mes? Podrás recuperarlo o borrarlo desde Papelera.',
-      confirmLabel: 'Eliminar',
-      danger: true,
-      onConfirm: () => {
+  const handleTrashLink = (pay: PayLink) => {
+    if (!activePerson) return;
+    const fullName = `${activePerson.apellidos} ${activePerson.nombres}`.trim();
+    const targetPersonId = activePerson.id;
+    requestWorkerAuth(
+      `Retirar vínculo ${pay.empresa} (${pay.regimen}) de ${fullName}`,
+      async () => {
         try {
           mutate((d) => {
-            deleteOrRestoreItem(d, 'pagos', payId, false);
+            deleteOrRestoreItem(d, 'pagos', pay.id, false);
+          });
+          await recordWorkerLog({
+            accion: 'Retirar vínculo salarial',
+            trabajador: fullName,
+            personaId: targetPersonId,
+            detalle: `${pay.empresa} · ${pay.regimen} · S/ ${pay.sueldo || '0.00'}`,
           });
           toast('Vínculo enviado a Papelera');
         } catch (err) {
           alertError('Eliminar vínculo', err);
         }
-      },
-    });
+      }
+    );
+  };
+
+  const handleProtectedDocUpload = async (
+    e: React.ChangeEvent<HTMLInputElement>
+  ) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !activePerson) return;
+
+    try {
+      if (file.size > 25 * 1024 * 1024) {
+        throw new Error('El documento supera el límite de 25 MB.');
+      }
+      const isPdfOrImg =
+        file.type === 'application/pdf' ||
+        file.type.startsWith('image/') ||
+        /\.pdf$/i.test(file.name);
+      if (!isPdfOrImg) {
+        throw new Error('Sube un archivo PDF o una imagen (DNI, CV, Contrato, etc.).');
+      }
+      const buf = await file.arrayBuffer();
+      const bytes = new Uint8Array(buf);
+      const sha256 = await sha256HexBytes(bytes);
+      const mimeType =
+        file.type || (/\.pdf$/i.test(file.name) ? 'application/pdf' : 'application/octet-stream');
+      const fullName = `${activePerson.apellidos} ${activePerson.nombres}`.trim();
+      const targetPersonId = activePerson.id;
+      const chosenCategory = docCategory;
+      const docId = uid();
+
+      requestWorkerAuth(
+        `Guardar ${chosenCategory} (${file.name}) en bóveda de ${fullName}`,
+        async () => {
+          const { almacen, sha256: vaultSha } = await saveProtectedFile(docId, bytes);
+          const meta: WorkerDocumentMeta = {
+            id: docId,
+            persona: targetPersonId,
+            categoria: chosenCategory,
+            nombre: file.name,
+            mimeType,
+            sizeBytes: bytes.byteLength,
+            fechaSubida: new Date().toISOString().slice(0, 19).replace('T', ' '),
+            sha256: vaultSha || sha256,
+            almacen,
+          };
+          mutate((d) => {
+            d.workerDocs = [meta, ...(d.workerDocs || [])];
+            addAudit(d, 'Guardar documento legajo', `${fullName}: ${chosenCategory} (${file.name})`);
+          });
+          await recordWorkerLog({
+            accion: 'Subir documento protegido',
+            trabajador: fullName,
+            personaId: targetPersonId,
+            detalle: `${chosenCategory}: ${file.name} (${formatBytes(bytes.byteLength)}, ${almacen === 'pc_hidden' ? 'Carpeta oculta PC' : 'Bóveda local'})`,
+          });
+          toast(
+            almacen === 'pc_hidden'
+              ? 'Documento guardado cifrado en carpeta oculta del equipo'
+              : 'Documento guardado en bóveda protegida'
+          );
+        }
+      );
+    } catch (err) {
+      alertError('Documento del legajo', err);
+    }
+  };
+
+  const handleOpenProtectedDoc = async (meta: WorkerDocumentMeta) => {
+    try {
+      const blobUrl = await readProtectedFileAsBlobUrl(meta.id, meta.mimeType);
+      closeDocPreview();
+      setDocPreview({ meta, blobUrl });
+    } catch (err) {
+      alertError('Abrir documento protegido', err);
+    }
+  };
+
+  const handleDownloadProtectedDoc = async (meta: WorkerDocumentMeta) => {
+    try {
+      const blobUrl = await readProtectedFileAsBlobUrl(meta.id, meta.mimeType);
+      const a = document.createElement('a');
+      a.href = blobUrl;
+      a.download = meta.nombre;
+      a.click();
+      window.setTimeout(() => URL.revokeObjectURL(blobUrl), 1500);
+    } catch (err) {
+      alertError('Descargar documento', err);
+    }
+  };
+
+  const handleDeleteProtectedDoc = (meta: WorkerDocumentMeta) => {
+    if (!activePerson) return;
+    const fullName = `${activePerson.apellidos} ${activePerson.nombres}`.trim();
+    const targetPersonId = activePerson.id;
+    requestWorkerAuth(
+      `Eliminar ${meta.categoria} (${meta.nombre}) de ${fullName}`,
+      async () => {
+        try {
+          await deleteProtectedFile(meta.id);
+          mutate((d) => {
+            d.workerDocs = (d.workerDocs || []).filter((w) => w.id !== meta.id);
+            addAudit(d, 'Eliminar documento legajo', `${fullName}: ${meta.nombre}`);
+          });
+          if (docPreview?.meta.id === meta.id) {
+            closeDocPreview();
+          }
+          await recordWorkerLog({
+            accion: 'Eliminar documento protegido',
+            trabajador: fullName,
+            personaId: targetPersonId,
+            detalle: `${meta.categoria}: ${meta.nombre}`,
+          });
+          toast('Documento eliminado del legajo');
+        } catch (err) {
+          alertError('Eliminar documento', err);
+        }
+      }
+    );
+  };
+
+  const openPersonProfile = (personId: string, initialTab: ProfileTab = 'Datos personales') => {
+    setTab(initialTab);
+    setProfilePersonId(personId);
   };
 
   return (
     <div className="flex flex-col h-full min-h-0 gap-3">
+      {/* Header Row */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-[20px] font-semibold tracking-tight">Personal</h1>
           <p className="text-[12.5px] text-[var(--muted)]">
-            Fichas permanentes por persona. Haz doble clic o pulsa Abrir ficha para gestionar vínculos y datos.
+            Fichas permanentes, fotos, Planilla / RH y documentos protegidos por contraseña.
           </p>
         </div>
 
@@ -377,9 +1060,35 @@ export function PersonalView({
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               placeholder="Buscar por nombre o DNI..."
-              className="bg-[var(--surface)] border border-[var(--border)] rounded-[6px] pl-8 pr-2.5 py-1.5 text-[13px] w-56 outline-none focus:border-[var(--primary)]"
+              className="bg-[var(--surface)] border border-[var(--border)] rounded-[6px] pl-8 pr-2.5 py-1.5 text-[13px] w-52 outline-none focus:border-[var(--primary)]"
             />
           </div>
+
+          {/* View Mode Selector: Por cuadros | Solo nombres | Tabla */}
+          <div className="inline-flex items-center gap-0.5 bg-[var(--surface-subtle)] border border-[var(--border)] rounded-[6px] p-0.5 text-[12px]">
+            {(
+              [
+                ['cards', 'Por cuadros', LayoutGrid],
+                ['names', 'Solo nombres', List],
+                ['table', 'Tabla', Table2],
+              ] as const
+            ).map(([id, label, Icon]) => (
+              <button
+                key={id}
+                type="button"
+                onClick={() => setViewMode(id)}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[5px] cursor-pointer whitespace-nowrap transition-colors ${
+                  viewMode === id
+                    ? 'bg-[var(--surface)] text-[var(--text)] font-medium border border-[var(--border)]'
+                    : 'text-[var(--muted)] hover:text-[var(--text)]'
+                }`}
+              >
+                <Icon className="w-3.5 h-3.5" />
+                <span>{label}</span>
+              </button>
+            ))}
+          </div>
+
           <Button onClick={onOpenImport}>
             <Upload className="w-3.5 h-3.5" />
             <span>Importar Excel</span>
@@ -401,7 +1110,13 @@ export function PersonalView({
             kind="primary"
             onClick={() => {
               setEditingPersonId(null);
-              setPersonForm({ apellidos: '', nombres: '', dni: '', nacimiento: '', observaciones: '' });
+              setPersonForm({
+                apellidos: '',
+                nombres: '',
+                dni: '',
+                nacimiento: '',
+                observaciones: '',
+              });
               setNewPersonOpen(true);
             }}
           >
@@ -411,48 +1126,86 @@ export function PersonalView({
         </div>
       </div>
 
+      {/* Main Content Area: Cards / Names / Table */}
       <div className="flex-1 min-h-0 bg-[var(--surface)] border border-[var(--border)] rounded-[8px] overflow-auto">
-        <table className="w-full text-left border-collapse text-[13px]">
-          <thead className="sticky top-0 bg-[var(--surface-subtle)] border-b border-[var(--border)]">
-            <tr>
-              <th className="px-3.5 py-2 font-semibold text-[12px] text-[var(--muted)]">Apellidos</th>
-              <th className="px-3.5 py-2 font-semibold text-[12px] text-[var(--muted)]">Nombres</th>
-              <th className="px-3.5 py-2 font-semibold text-[12px] text-[var(--muted)]">Cumpleaños</th>
-              <th className="px-3.5 py-2 font-semibold text-[12px] text-[var(--muted)] text-right">Vínculos en el mes</th>
-              <th className="px-3.5 py-2 font-semibold text-[12px] text-[var(--muted)] text-right">Acciones</th>
-            </tr>
-          </thead>
-          <tbody>
-            {peopleList.map(({ person, profile, monthCount }, idx) => (
-              <tr
-                key={person.id}
-                onClick={() => setSelectedId(person.id)}
-                onDoubleClick={() => {
-                  setTab('Datos personales');
-                  setProfilePersonId(person.id);
-                }}
-                className={`border-b border-[var(--border)] cursor-pointer ${
-                  selectedId === person.id
-                    ? 'bg-[var(--selected)]'
-                    : idx % 2
-                      ? 'bg-[var(--row-alt)] hover:bg-[var(--hover)]'
-                      : 'hover:bg-[var(--hover)]'
-                }`}
-              >
-                <td className="px-3.5 py-2 font-medium">{person.apellidos}</td>
-                <td className="px-3.5 py-2">{person.nombres}</td>
-                <td className="px-3.5 py-2 font-mono text-[12px] text-[var(--muted)]">
-                  {profile?.nacimiento || 'Sin registrar'}
-                </td>
-                <td className="px-3.5 py-2 text-right font-mono tabular-nums">{monthCount}</td>
-                <td className="px-3.5 py-2 text-right" onClick={(e) => e.stopPropagation()}>
-                  <div className="inline-flex items-center gap-1.5">
+        {peopleList.length === 0 ? (
+          <div className="p-10 text-center text-[var(--muted)] text-[13px]">
+            No hay trabajadores que coincidan con la búsqueda.
+          </div>
+        ) : viewMode === 'cards' ? (
+          <div className="p-3.5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3">
+            {peopleList.map(({ person, profile, monthLinks, docsCount }) => {
+              const fullName = `${person.apellidos} ${person.nombres}`.trim();
+              const isSelected = selectedId === person.id;
+              const monthSum = monthLinks.reduce((acc, l) => acc + dec(l.sueldo), 0);
+              return (
+                <div
+                  key={person.id}
+                  onClick={() => setSelectedId(person.id)}
+                  onDoubleClick={() => openPersonProfile(person.id)}
+                  className={`border rounded-[8px] p-3.5 flex flex-col gap-3 transition-colors cursor-pointer ${
+                    isSelected
+                      ? 'bg-[var(--selected)] border-[var(--primary)]'
+                      : 'bg-[var(--bg)] border-[var(--border)] hover:border-[var(--border-strong)]'
+                  }`}
+                >
+                  <div className="flex items-start gap-3">
+                    {profile?.foto ? (
+                      <img
+                        src={profile.foto}
+                        alt={fullName}
+                        className="w-12 h-12 rounded-[8px] object-cover border border-[var(--border)] shrink-0 bg-[var(--surface)]"
+                      />
+                    ) : (
+                      <div className="w-12 h-12 rounded-[8px] bg-[var(--primary-soft)] text-[var(--primary)] border border-[var(--border)] flex items-center justify-center font-semibold text-[14px] shrink-0">
+                        {getInitials(person.apellidos, person.nombres)}
+                      </div>
+                    )}
+                    <div className="min-w-0 flex-1">
+                      <div className="font-semibold text-[13.5px] leading-snug truncate" title={fullName}>
+                        {person.apellidos}
+                      </div>
+                      <div className="text-[12.5px] text-[var(--muted)] truncate">
+                        {person.nombres}
+                      </div>
+                      <div className="text-[11.5px] font-mono tabular-nums text-[var(--muted)] mt-0.5">
+                        {person.dni ? `DNI ••••${person.dni.slice(-4)}` : 'Sin DNI'}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2 pt-2 border-t border-[var(--border)] text-[12px]">
+                    <div>
+                      <div className="text-[var(--muted)] text-[11px]">Mes / Regímenes</div>
+                      <div className="font-mono tabular-nums font-medium">
+                        {monthLinks.length > 0
+                          ? `${monthLinks.map((l) => l.regimen).join(' + ')}`
+                          : profile?.planillaFija?.activo || profile?.rhConfig?.activo
+                            ? 'Configurado'
+                            : 'Sin vínculo'}
+                      </div>
+                      {monthSum > 0 && (
+                        <div className="text-[11px] font-mono tabular-nums text-[var(--primary)]">
+                          {formatMoney(monthSum)}
+                        </div>
+                      )}
+                    </div>
+                    <div className="text-right">
+                      <div className="text-[var(--muted)] text-[11px]">Legajo PDF</div>
+                      <div className="font-mono tabular-nums font-medium">
+                        {docsCount} archivo(s)
+                      </div>
+                    </div>
+                  </div>
+
+                  <div
+                    className="flex items-center justify-between gap-2 pt-1"
+                    onClick={(e) => e.stopPropagation()}
+                  >
                     <Button
                       size="sm"
-                      onClick={() => {
-                        setTab('Datos personales');
-                        setProfilePersonId(person.id);
-                      }}
+                      className="flex-1"
+                      onClick={() => openPersonProfile(person.id)}
                     >
                       <FolderOpen className="w-3.5 h-3.5" />
                       <span>Abrir ficha</span>
@@ -460,28 +1213,157 @@ export function PersonalView({
                     <Button
                       size="sm"
                       kind="danger"
-                      onClick={() =>
-                        handleDeletePerson(person.id, `${person.apellidos} ${person.nombres}`.trim())
-                      }
+                      onClick={() => handleDeletePerson(person.id, fullName)}
                       title="Eliminar ficha permanente"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
                     </Button>
                   </div>
-                </td>
+                </div>
+              );
+            })}
+          </div>
+        ) : viewMode === 'names' ? (
+          <div className="p-3.5 grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-2">
+            {peopleList.map(({ person }) => {
+              const isSelected = selectedId === person.id;
+              return (
+                <button
+                  key={person.id}
+                  type="button"
+                  onClick={() => {
+                    setSelectedId(person.id);
+                    openPersonProfile(person.id);
+                  }}
+                  className={`px-3 py-2 rounded-[6px] border text-left text-[13px] font-medium truncate transition-colors cursor-pointer ${
+                    isSelected
+                      ? 'bg-[var(--selected)] border-[var(--primary)] text-[var(--text)]'
+                      : 'bg-[var(--bg)] border-[var(--border)] hover:border-[var(--primary)] text-[var(--text)]'
+                  }`}
+                  title={`${person.apellidos} ${person.nombres}`}
+                >
+                  {person.apellidos}, {person.nombres}
+                </button>
+              );
+            })}
+          </div>
+        ) : (
+          <table className="w-full text-left border-collapse text-[13px]">
+            <thead className="sticky top-0 bg-[var(--surface-subtle)] border-b border-[var(--border)]">
+              <tr>
+                <th className="px-3.5 py-2 font-semibold text-[12px] text-[var(--muted)]">
+                  Trabajador
+                </th>
+                <th className="px-3.5 py-2 font-semibold text-[12px] text-[var(--muted)]">
+                  Nombres
+                </th>
+                <th className="px-3.5 py-2 font-semibold text-[12px] text-[var(--muted)]">
+                  Cumpleaños
+                </th>
+                <th className="px-3.5 py-2 font-semibold text-[12px] text-[var(--muted)] text-right">
+                  Vínculos en el mes
+                </th>
+                <th className="px-3.5 py-2 font-semibold text-[12px] text-[var(--muted)] text-right">
+                  Legajo
+                </th>
+                <th className="px-3.5 py-2 font-semibold text-[12px] text-[var(--muted)] text-right">
+                  Acciones
+                </th>
               </tr>
-            ))}
-          </tbody>
-        </table>
+            </thead>
+            <tbody>
+              {peopleList.map(({ person, profile, monthCount, docsCount }, idx) => (
+                <tr
+                  key={person.id}
+                  onClick={() => setSelectedId(person.id)}
+                  onDoubleClick={() => openPersonProfile(person.id)}
+                  className={`border-b border-[var(--border)] cursor-pointer ${
+                    selectedId === person.id
+                      ? 'bg-[var(--selected)]'
+                      : idx % 2
+                        ? 'bg-[var(--row-alt)] hover:bg-[var(--hover)]'
+                        : 'hover:bg-[var(--hover)]'
+                  }`}
+                >
+                  <td className="px-3.5 py-2 font-medium">
+                    <div className="flex items-center gap-2.5">
+                      {profile?.foto ? (
+                        <img
+                          src={profile.foto}
+                          alt={person.apellidos}
+                          className="w-7 h-7 rounded-[5px] object-cover border border-[var(--border)] shrink-0"
+                        />
+                      ) : (
+                        <div className="w-7 h-7 rounded-[5px] bg-[var(--primary-soft)] text-[var(--primary)] flex items-center justify-center text-[11px] font-semibold shrink-0">
+                          {getInitials(person.apellidos, person.nombres)}
+                        </div>
+                      )}
+                      <span>{person.apellidos}</span>
+                    </div>
+                  </td>
+                  <td className="px-3.5 py-2">{person.nombres}</td>
+                  <td className="px-3.5 py-2 font-mono text-[12px] text-[var(--muted)]">
+                    {profile?.nacimiento || 'Sin registrar'}
+                  </td>
+                  <td className="px-3.5 py-2 text-right font-mono tabular-nums">
+                    {monthCount}
+                  </td>
+                  <td className="px-3.5 py-2 text-right font-mono tabular-nums text-[var(--muted)]">
+                    {docsCount} PDF
+                  </td>
+                  <td className="px-3.5 py-2 text-right" onClick={(e) => e.stopPropagation()}>
+                    <div className="inline-flex items-center gap-1.5">
+                      <Button size="sm" onClick={() => openPersonProfile(person.id)}>
+                        <FolderOpen className="w-3.5 h-3.5" />
+                        <span>Abrir ficha</span>
+                      </Button>
+                      <Button
+                        size="sm"
+                        kind="danger"
+                        onClick={() =>
+                          handleDeletePerson(
+                            person.id,
+                            `${person.apellidos} ${person.nombres}`.trim()
+                          )
+                        }
+                        title="Eliminar ficha permanente"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </Button>
+                    </div>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
       </div>
+
+      {/* Hidden inputs for worker photo and legajo PDF */}
+      <input
+        ref={photoInputRef}
+        type="file"
+        accept="image/*"
+        className="hidden"
+        onChange={handlePhotoSelect}
+      />
+      <input
+        ref={docInputRef}
+        type="file"
+        accept=".pdf,image/*"
+        className="hidden"
+        onChange={handleProtectedDocUpload}
+      />
 
       {/* Profile Modal */}
       <Modal
         open={Boolean(activePerson)}
         onClose={closeProfile}
         title={activePerson ? `${activePerson.apellidos} ${activePerson.nombres}` : ''}
-        subtitle={`Ficha permanente · ${currentPeriod ? `${currentPeriod.anio} / ${currentPeriod.mes}` : 'Sin mes seleccionado'}`}
-        maxWidth="max-w-4xl"
+        subtitle={`Ficha permanente · ${
+          currentPeriod ? `${currentPeriod.anio} / ${currentPeriod.mes}` : 'Sin mes seleccionado'
+        }`}
+        maxWidth="max-w-5xl"
         footer={
           <div className="ml-auto">
             <Button onClick={closeProfile}>Cerrar</Button>
@@ -494,7 +1376,7 @@ export function PersonalView({
               {(
                 [
                   'Datos personales',
-                  'Vínculos',
+                  'Sueldos (Planilla / RH)',
                   'Asistencia',
                   'Justificaciones',
                   'Documentos',
@@ -516,109 +1398,473 @@ export function PersonalView({
               ))}
             </div>
 
-            <div className="bg-[var(--bg)] border border-[var(--border)] rounded-[8px] p-4 min-h-[260px]">
+            <div className="bg-[var(--bg)] border border-[var(--border)] rounded-[8px] p-4 min-h-[280px]">
               {tab === 'Datos personales' && (
-                <div className="space-y-2.5 text-[13px]">
-                  <div>
-                    <strong>Apellidos:</strong> {activePerson.apellidos}
+                <div className="flex flex-col sm:flex-row gap-5 text-[13px]">
+                  {/* Photo block */}
+                  <div className="flex flex-col items-start gap-2.5 shrink-0">
+                    {activeProfile?.foto ? (
+                      <img
+                        src={activeProfile.foto}
+                        alt={activePerson.apellidos}
+                        className="w-24 h-24 rounded-[8px] object-cover border border-[var(--border)] bg-[var(--surface)]"
+                      />
+                    ) : (
+                      <div className="w-24 h-24 rounded-[8px] bg-[var(--primary-soft)] text-[var(--primary)] border border-[var(--border)] flex items-center justify-center font-semibold text-[24px]">
+                        {getInitials(activePerson.apellidos, activePerson.nombres)}
+                      </div>
+                    )}
+                    <div className="flex flex-wrap gap-1.5">
+                      <Button size="sm" onClick={() => photoInputRef.current?.click()}>
+                        <Camera className="w-3.5 h-3.5" />
+                        <span>{activeProfile?.foto ? 'Cambiar foto' : 'Subir foto'}</span>
+                      </Button>
+                      {activeProfile?.foto && (
+                        <Button size="sm" kind="danger" onClick={handleRemovePhoto}>
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </Button>
+                      )}
+                    </div>
                   </div>
-                  <div>
-                    <strong>Nombres:</strong> {activePerson.nombres}
-                  </div>
-                  <div>
-                    <strong>DNI:</strong>{' '}
-                    <span className="font-mono">
-                      {activePerson.dni ? `••••${activePerson.dni.slice(-4)}` : 'Sin registrar'}
-                    </span>
-                  </div>
-                  <div>
-                    <strong>Observaciones:</strong> {activeProfile?.observaciones || '—'}
-                  </div>
-                  <div className="pt-2">
-                    <Button
-                      onClick={() => {
-                        setEditingPersonId(activePerson.id);
-                        setPersonForm({
-                          apellidos: activePerson.apellidos,
-                          nombres: activePerson.nombres,
-                          dni: activePerson.dni,
-                          nacimiento: activeProfile?.nacimiento || '',
-                          observaciones: activeProfile?.observaciones || '',
-                        });
-                        setNewPersonOpen(true);
-                      }}
-                    >
-                      Editar datos
-                    </Button>
+
+                  {/* Details block */}
+                  <div className="flex-1 space-y-2.5">
+                    <div>
+                      <strong>Apellidos:</strong> {activePerson.apellidos}
+                    </div>
+                    <div>
+                      <strong>Nombres:</strong> {activePerson.nombres}
+                    </div>
+                    <div>
+                      <strong>DNI:</strong>{' '}
+                      <span className="font-mono">
+                        {activePerson.dni ? `••••${activePerson.dni.slice(-4)}` : 'Sin registrar'}
+                      </span>
+                    </div>
+                    <div>
+                      <strong>Observaciones:</strong> {activeProfile?.observaciones || '—'}
+                    </div>
+                    <div className="pt-2 flex flex-wrap gap-2">
+                      <Button
+                        onClick={() => {
+                          setEditingPersonId(activePerson.id);
+                          setPersonForm({
+                            apellidos: activePerson.apellidos,
+                            nombres: activePerson.nombres,
+                            dni: activePerson.dni,
+                            nacimiento: activeProfile?.nacimiento || '',
+                            observaciones: activeProfile?.observaciones || '',
+                          });
+                          setNewPersonOpen(true);
+                        }}
+                      >
+                        <Edit3 className="w-3.5 h-3.5" />
+                        <span>Editar datos</span>
+                      </Button>
+                      <Button onClick={() => setTab('Sueldos (Planilla / RH)')}>
+                        <span>Configurar Planilla / RH</span>
+                      </Button>
+                    </div>
                   </div>
                 </div>
               )}
 
-              {tab === 'Vínculos' && (
-                <div className="space-y-3">
-                  <div className="bg-[var(--surface)] border border-[var(--border)] rounded-[6px] overflow-x-auto">
-                    <table className="w-full text-left border-collapse text-[13px]">
-                      <thead>
-                        <tr className="bg-[var(--surface-subtle)] text-[12px] font-semibold text-[var(--muted)]">
-                          <th className="px-3 py-1.5">Año</th>
-                          <th className="px-3 py-1.5">Mes</th>
-                          <th className="px-3 py-1.5">Empresa</th>
-                          <th className="px-3 py-1.5">Régimen</th>
-                          <th className="px-3 py-1.5">Cargo</th>
-                          <th className="px-3 py-1.5 text-right">Sueldo</th>
-                          <th className="px-3 py-1.5"></th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {personLinks.map((l) => {
-                          const per = db.periods.find((q) => q.id === l.periodo);
-                          return (
-                            <tr key={l.id} className="border-t border-[var(--border)]">
-                              <td className="px-3 py-1.5 font-mono">{per?.anio}</td>
-                              <td className="px-3 py-1.5">{per?.mes}</td>
-                              <td className="px-3 py-1.5">
-                                <CompanyLogo company={l.empresa} size="sm" showLabel />
-                              </td>
-                              <td className="px-3 py-1.5">{l.regimen}</td>
-                              <td className="px-3 py-1.5">{l.cargo}</td>
-                              <td className="px-3 py-1.5 text-right font-mono tabular-nums">{l.sueldo}</td>
-                              <td className="px-3 py-1.5 text-right">
-                                <div className="inline-flex items-center gap-1.5">
-                                  <Button size="sm" onClick={() => handleOpenBank(l.id)}>
-                                    Datos bancarios
-                                  </Button>
-                                  {per && !per.cerrado && (
-                                    <Button
-                                      size="sm"
-                                      kind="danger"
-                                      onClick={() => handleTrashLink(l.id)}
-                                      title="Eliminar vínculo del mes"
-                                    >
-                                      <Trash2 className="w-3.5 h-3.5" />
-                                    </Button>
-                                  )}
-                                </div>
-                              </td>
-                            </tr>
-                          );
-                        })}
-                      </tbody>
-                    </table>
+              {tab === 'Sueldos (Planilla / RH)' && (
+                <div className="space-y-4">
+                  {/* Combined Month Banner */}
+                  <div className="px-3.5 py-2.5 bg-[var(--surface)] border border-[var(--border)] rounded-[8px] flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <div className="text-[12px] text-[var(--muted)]">
+                        Sueldo total combinado en {currentPeriod ? `${currentPeriod.mes} ${currentPeriod.anio}` : 'el periodo'}
+                      </div>
+                      <div className="text-[18px] font-semibold font-mono tabular-nums text-[var(--text)]">
+                        {formatMoney(combinedMonthTotal)}
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-3 text-[12px] text-[var(--muted)]">
+                      {currentMonthLinks.length === 0 ? (
+                        <span>Sin vínculos activos en este mes</span>
+                      ) : (
+                        currentMonthLinks.map((l) => (
+                          <span key={l.id} className="font-mono tabular-nums">
+                            {l.empresa} ({l.regimen}):{' '}
+                            <strong className="text-[var(--text)]">{formatMoney(l.sueldo)}</strong>
+                          </span>
+                        ))
+                      )}
+                    </div>
                   </div>
-                  <Button
-                    kind="primary"
-                    disabled={!currentPeriod || Boolean(currentPeriod.cerrado)}
-                    onClick={() => setAddLinkOpen(true)}
-                  >
-                    + Agregar vínculo al mes
-                  </Button>
+
+                  {/* Dual Regimes: Planilla Permanente + RH con Duración */}
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                    {/* Planilla Permanente Card */}
+                    <form
+                      onSubmit={handleSavePlanillaConfig}
+                      className="bg-[var(--surface)] border border-[var(--border)] rounded-[8px] p-3.5 space-y-2.5 text-[12.5px]"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <div>
+                          <div className="font-semibold text-[13.5px]">Planilla (permanente)</div>
+                          <div className="text-[11.5px] text-[var(--muted)]">
+                            Se mantiene mes a mes hasta que decidas quitarla.
+                          </div>
+                        </div>
+                        <StatusBadge
+                          text={activeProfile?.planillaFija?.activo ? 'Activa' : 'Sin configurar'}
+                          tone={activeProfile?.planillaFija?.activo ? 'success' : 'neutral'}
+                        />
+                      </div>
+
+                      <div className="flex flex-wrap gap-1">
+                        {KNOWN_COMPANIES.map((comp) => (
+                          <button
+                            key={comp}
+                            type="button"
+                            onClick={() => setPlanillaDraft({ ...planillaDraft, empresa: comp })}
+                            className={`px-2 py-1 text-[11.5px] rounded-[5px] border cursor-pointer inline-flex items-center gap-1 ${
+                              planillaDraft.empresa.toUpperCase() === comp
+                                ? 'bg-[var(--primary-soft)] border-[var(--primary)] text-[var(--primary)] font-semibold'
+                                : 'bg-[var(--bg)] border-[var(--border)]'
+                            }`}
+                          >
+                            <CompanyLogo company={comp} size="xs" showLabel />
+                          </button>
+                        ))}
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-2">
+                        <div>
+                          <label className="block text-[11px] text-[var(--muted)] mb-0.5">
+                            Empresa *
+                          </label>
+                          <input
+                            type="text"
+                            value={planillaDraft.empresa}
+                            onChange={(e) =>
+                              setPlanillaDraft({ ...planillaDraft, empresa: e.target.value })
+                            }
+                            className="w-full bg-[var(--bg)] border border-[var(--border)] rounded-[6px] px-2.5 py-1.5"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] text-[var(--muted)] mb-0.5">
+                            Sueldo mensual (S/) *
+                          </label>
+                          <input
+                            type="number"
+                            step="any"
+                            placeholder="0.00"
+                            value={planillaDraft.sueldo}
+                            onChange={(e) =>
+                              setPlanillaDraft({ ...planillaDraft, sueldo: e.target.value })
+                            }
+                            className="w-full bg-[var(--bg)] border border-[var(--border)] rounded-[6px] px-2.5 py-1.5 font-mono tabular-nums"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] text-[var(--muted)] mb-0.5">
+                            Cargo
+                          </label>
+                          <input
+                            type="text"
+                            value={planillaDraft.cargo}
+                            onChange={(e) =>
+                              setPlanillaDraft({ ...planillaDraft, cargo: e.target.value })
+                            }
+                            className="w-full bg-[var(--bg)] border border-[var(--border)] rounded-[6px] px-2.5 py-1.5"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] text-[var(--muted)] mb-0.5">
+                            Proyecto
+                          </label>
+                          <input
+                            type="text"
+                            value={planillaDraft.proyecto}
+                            onChange={(e) =>
+                              setPlanillaDraft({ ...planillaDraft, proyecto: e.target.value })
+                            }
+                            className="w-full bg-[var(--bg)] border border-[var(--border)] rounded-[6px] px-2.5 py-1.5"
+                          />
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                        <Button type="submit" kind="primary" size="sm">
+                          <Lock className="w-3.5 h-3.5" />
+                          <span>Guardar Planilla permanente</span>
+                        </Button>
+                        {activeProfile?.planillaFija?.activo && (
+                          <Button
+                            size="sm"
+                            kind="danger"
+                            onClick={handleRemovePlanillaConfig}
+                          >
+                            Quitar Planilla
+                          </Button>
+                        )}
+                      </div>
+                    </form>
+
+                    {/* RH con Duración Card */}
+                    <form
+                      onSubmit={handleSaveRhConfig}
+                      className="bg-[var(--surface)] border border-[var(--border)] rounded-[8px] p-3.5 space-y-2.5 text-[12.5px]"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <div>
+                          <div className="font-semibold text-[13.5px]">RH (con duración)</div>
+                          <div className="text-[11.5px] text-[var(--muted)]">
+                            Para este mes, por rango de fechas o hasta que se retire.
+                          </div>
+                        </div>
+                        <StatusBadge
+                          text={activeProfile?.rhConfig?.activo ? 'Activo' : 'Sin configurar'}
+                          tone={activeProfile?.rhConfig?.activo ? 'success' : 'neutral'}
+                        />
+                      </div>
+
+                      <div className="flex flex-wrap gap-1">
+                        {KNOWN_COMPANIES.map((comp) => (
+                          <button
+                            key={comp}
+                            type="button"
+                            onClick={() => setRhDraft({ ...rhDraft, empresa: comp })}
+                            className={`px-2 py-1 text-[11.5px] rounded-[5px] border cursor-pointer inline-flex items-center gap-1 ${
+                              rhDraft.empresa.toUpperCase() === comp
+                                ? 'bg-[var(--primary-soft)] border-[var(--primary)] text-[var(--primary)] font-semibold'
+                                : 'bg-[var(--bg)] border-[var(--border)]'
+                            }`}
+                          >
+                            <CompanyLogo company={comp} size="xs" showLabel />
+                          </button>
+                        ))}
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-2">
+                        <div>
+                          <label className="block text-[11px] text-[var(--muted)] mb-0.5">
+                            Empresa *
+                          </label>
+                          <input
+                            type="text"
+                            value={rhDraft.empresa}
+                            onChange={(e) =>
+                              setRhDraft({ ...rhDraft, empresa: e.target.value })
+                            }
+                            className="w-full bg-[var(--bg)] border border-[var(--border)] rounded-[6px] px-2.5 py-1.5"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] text-[var(--muted)] mb-0.5">
+                            Monto RH (S/) *
+                          </label>
+                          <input
+                            type="number"
+                            step="any"
+                            placeholder="0.00"
+                            value={rhDraft.sueldo}
+                            onChange={(e) =>
+                              setRhDraft({ ...rhDraft, sueldo: e.target.value })
+                            }
+                            className="w-full bg-[var(--bg)] border border-[var(--border)] rounded-[6px] px-2.5 py-1.5 font-mono tabular-nums"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] text-[var(--muted)] mb-0.5">
+                            Duración del RH
+                          </label>
+                          <select
+                            value={rhDraft.modo}
+                            onChange={(e) =>
+                              setRhDraft({
+                                ...rhDraft,
+                                modo: e.target.value as 'mes' | 'rango' | 'permanente',
+                              })
+                            }
+                            className="w-full bg-[var(--bg)] border border-[var(--border)] rounded-[6px] px-2.5 py-1.5"
+                          >
+                            <option value="mes">Solo este mes</option>
+                            <option value="rango">Rango de fechas</option>
+                            <option value="permanente">Permanente hasta retirar</option>
+                          </select>
+                        </div>
+                        <div>
+                          <label className="block text-[11px] text-[var(--muted)] mb-0.5">
+                            Cargo / Proyecto
+                          </label>
+                          <input
+                            type="text"
+                            value={rhDraft.cargo}
+                            placeholder="Cargo"
+                            onChange={(e) =>
+                              setRhDraft({ ...rhDraft, cargo: e.target.value })
+                            }
+                            className="w-full bg-[var(--bg)] border border-[var(--border)] rounded-[6px] px-2.5 py-1.5"
+                          />
+                        </div>
+                      </div>
+
+                      {rhDraft.modo === 'rango' && (
+                        <div className="grid grid-cols-2 gap-2">
+                          <div>
+                            <label className="block text-[11px] text-[var(--muted)] mb-0.5">
+                              Desde fecha *
+                            </label>
+                            <input
+                              type="date"
+                              value={rhDraft.desde}
+                              onChange={(e) =>
+                                setRhDraft({ ...rhDraft, desde: e.target.value })
+                              }
+                              className="w-full bg-[var(--bg)] border border-[var(--border)] rounded-[6px] px-2.5 py-1.5 font-mono"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[11px] text-[var(--muted)] mb-0.5">
+                              Hasta fecha *
+                            </label>
+                            <input
+                              type="date"
+                              value={rhDraft.hasta}
+                              onChange={(e) =>
+                                setRhDraft({ ...rhDraft, hasta: e.target.value })
+                              }
+                              className="w-full bg-[var(--bg)] border border-[var(--border)] rounded-[6px] px-2.5 py-1.5 font-mono"
+                            />
+                          </div>
+                        </div>
+                      )}
+
+                      <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                        <Button type="submit" kind="primary" size="sm">
+                          <Lock className="w-3.5 h-3.5" />
+                          <span>Guardar RH</span>
+                        </Button>
+                        {activeProfile?.rhConfig?.activo && (
+                          <Button
+                            size="sm"
+                            kind="danger"
+                            onClick={handleRemoveRhConfig}
+                          >
+                            Quitar RH
+                          </Button>
+                        )}
+                      </div>
+                    </form>
+                  </div>
+
+                  {/* Links history & inline edit */}
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="text-[12.5px] font-semibold">
+                        Vínculos mensuales registrados
+                      </div>
+                      <Button
+                        size="sm"
+                        disabled={!currentPeriod || Boolean(currentPeriod.cerrado)}
+                        onClick={() => {
+                          setEditingLinkId(null);
+                          setLinkForm({
+                            empresa: 'GPI',
+                            regimen: 'Planilla',
+                            cargo: '',
+                            proyecto: '',
+                            sueldo: '',
+                            estado_laboral: 'Activo',
+                          });
+                          setAddLinkOpen(true);
+                        }}
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                        <span>Agregar vínculo manual</span>
+                      </Button>
+                    </div>
+                    <div className="bg-[var(--surface)] border border-[var(--border)] rounded-[6px] overflow-x-auto">
+                      <table className="w-full text-left border-collapse text-[13px]">
+                        <thead>
+                          <tr className="bg-[var(--surface-subtle)] text-[12px] font-semibold text-[var(--muted)]">
+                            <th className="px-3 py-1.5">Año</th>
+                            <th className="px-3 py-1.5">Mes</th>
+                            <th className="px-3 py-1.5">Empresa</th>
+                            <th className="px-3 py-1.5">Régimen</th>
+                            <th className="px-3 py-1.5">Cargo</th>
+                            <th className="px-3 py-1.5 text-right">Sueldo</th>
+                            <th className="px-3 py-1.5"></th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {personLinks.map((l) => {
+                            const per = db.periods.find((q) => q.id === l.periodo);
+                            const canEdit =
+                              per &&
+                              !per.cerrado &&
+                              (l.estado || '').toUpperCase() !== 'PAGADO';
+                            return (
+                              <tr key={l.id} className="border-t border-[var(--border)]">
+                                <td className="px-3 py-1.5 font-mono">{per?.anio}</td>
+                                <td className="px-3 py-1.5">{per?.mes}</td>
+                                <td className="px-3 py-1.5">
+                                  <CompanyLogo company={l.empresa} size="sm" showLabel />
+                                </td>
+                                <td className="px-3 py-1.5">{l.regimen}</td>
+                                <td className="px-3 py-1.5">{l.cargo || '—'}</td>
+                                <td className="px-3 py-1.5 text-right font-mono tabular-nums">
+                                  {formatMoney(l.sueldo)}
+                                </td>
+                                <td className="px-3 py-1.5 text-right">
+                                  <div className="inline-flex items-center gap-1.5">
+                                    {canEdit && (
+                                      <Button
+                                        size="sm"
+                                        onClick={() => {
+                                          setEditingLinkId(l.id);
+                                          setLinkForm({
+                                            empresa: l.empresa,
+                                            regimen: l.regimen,
+                                            cargo: l.cargo,
+                                            proyecto: l.proyecto,
+                                            sueldo: l.sueldo,
+                                            estado_laboral: l.estado_laboral || 'Activo',
+                                          });
+                                          setAddLinkOpen(true);
+                                        }}
+                                      >
+                                        <Edit3 className="w-3.5 h-3.5" />
+                                        <span>Editar</span>
+                                      </Button>
+                                    )}
+                                    <Button size="sm" onClick={() => handleOpenBank(l.id)}>
+                                      Banco
+                                    </Button>
+                                    {per && !per.cerrado && (
+                                      <Button
+                                        size="sm"
+                                        kind="danger"
+                                        onClick={() => handleTrashLink(l)}
+                                        title="Eliminar vínculo del mes"
+                                      >
+                                        <Trash2 className="w-3.5 h-3.5" />
+                                      </Button>
+                                    )}
+                                  </div>
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
                 </div>
               )}
 
               {tab === 'Asistencia' && (
                 <div className="space-y-3">
                   {currentMonthLinks.length === 0 ? (
-                    <p className="text-[var(--muted)]">No tiene vínculo en el mes seleccionado.</p>
+                    <p className="text-[var(--muted)]">
+                      No tiene vínculo en el mes seleccionado.
+                    </p>
                   ) : (
                     <>
                       <div className="bg-[var(--surface)] border border-[var(--border)] rounded-[6px] overflow-x-auto">
@@ -646,14 +1892,18 @@ export function PersonalView({
                                     }}
                                     className="border-t border-[var(--border)] hover:bg-[var(--hover)] cursor-pointer"
                                   >
-                                    <td className="px-3 py-1.5 font-mono text-[12px]">{a.fecha}</td>
+                                    <td className="px-3 py-1.5 font-mono text-[12px]">
+                                      {a.fecha}
+                                    </td>
                                     <td className="px-3 py-1.5">
                                       {l.empresa} / {l.regimen}
                                     </td>
                                     <td className="px-3 py-1.5 font-mono text-[12px]">
                                       {safeJson<string[]>(a.marcas, []).join(' ')}
                                     </td>
-                                    <td className="px-3 py-1.5 font-mono tabular-nums">{a.minutos ?? ''}</td>
+                                    <td className="px-3 py-1.5 font-mono tabular-nums">
+                                      {a.minutos ?? ''}
+                                    </td>
                                     <td className="px-3 py-1.5">{a.estado}</td>
                                     <td className="px-3 py-1.5">
                                       <StatusBadge
@@ -684,7 +1934,9 @@ export function PersonalView({
               {tab === 'Justificaciones' && (
                 <div className="space-y-3">
                   {currentMonthLinks.length === 0 ? (
-                    <p className="text-[var(--muted)]">No tiene vínculo en el mes seleccionado.</p>
+                    <p className="text-[var(--muted)]">
+                      No tiene vínculo en el mes seleccionado.
+                    </p>
                   ) : (
                     <>
                       <div className="bg-[var(--surface)] border border-[var(--border)] rounded-[6px] overflow-x-auto">
@@ -704,7 +1956,9 @@ export function PersonalView({
                                 .filter((j) => j.pago === l.id && !j.eliminado)
                                 .map((j) => (
                                   <tr key={j.id} className="border-t border-[var(--border)]">
-                                    <td className="px-3 py-1.5 font-mono text-[12px]">{j.fecha}</td>
+                                    <td className="px-3 py-1.5 font-mono text-[12px]">
+                                      {j.fecha}
+                                    </td>
                                     <td className="px-3 py-1.5">
                                       {l.empresa} / {l.regimen}
                                     </td>
@@ -725,7 +1979,7 @@ export function PersonalView({
                             payId: currentMonthLinks[0].id,
                             fecha: currentPeriod
                               ? `${currentPeriod.anio}-${String(
-                                  ['Enero','Febrero','Marzo','Abril','Mayo','Junio','Julio','Agosto','Septiembre','Octubre','Noviembre','Diciembre'].indexOf(currentPeriod.mes) + 1
+                                  MONTHS.indexOf(currentPeriod.mes as (typeof MONTHS)[number]) + 1
                                 ).padStart(2, '0')}-01`
                               : '',
                             tipo: 'Permiso',
@@ -743,45 +1997,153 @@ export function PersonalView({
               )}
 
               {tab === 'Documentos' && (
-                <div className="space-y-3">
-                  <div className="bg-[var(--surface)] border border-[var(--border)] rounded-[6px] overflow-x-auto">
-                    <table className="w-full text-left border-collapse text-[13px]">
-                      <thead>
-                        <tr className="bg-[var(--surface-subtle)] text-[12px] font-semibold text-[var(--muted)]">
-                          <th className="px-3 py-1.5">Documento</th>
-                          <th className="px-3 py-1.5">Estado</th>
-                          <th className="px-3 py-1.5"></th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {currentMonthLinks.flatMap((l) =>
-                          db.documents
-                            .filter((d) => d.pago === l.id && !d.eliminado)
-                            .map((d) => (
-                              <tr key={d.id} className="border-t border-[var(--border)]">
-                                <td className="px-3 py-1.5">{d.nombre}</td>
-                                <td className="px-3 py-1.5">
-                                  <StatusBadge
-                                    text={d.confirmado ? 'Revisado' : 'Pendiente'}
-                                    tone={d.confirmado ? 'success' : 'warning'}
-                                  />
+                <div className="space-y-4">
+                  {/* Protected Worker Legajo Section */}
+                  <div className="bg-[var(--surface)] border border-[var(--border)] rounded-[8px] p-3.5 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <div className="flex items-center gap-1.5 font-semibold text-[13.5px]">
+                          <ShieldCheck className="w-4 h-4 text-[var(--success)]" />
+                          <span>Legajo protegido (DNI, CV, Contrato, PDF)</span>
+                        </div>
+                        <p className="text-[11.5px] text-[var(--muted)]">
+                          {window.electronWindow?.vault
+                            ? 'Almacenamiento cifrado en carpeta oculta del sistema (solo lectura, protegido con contraseña).'
+                            : 'Almacenamiento protegido por contraseña en el equipo.'}
+                        </p>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <select
+                          value={docCategory}
+                          onChange={(e) =>
+                            setDocCategory(e.target.value as WorkerDocumentCategory)
+                          }
+                          className="bg-[var(--bg)] border border-[var(--border)] rounded-[6px] px-2.5 py-1.5 text-[12.5px]"
+                        >
+                          {DOC_CATEGORIES.map((c) => (
+                            <option key={c} value={c}>
+                              {c}
+                            </option>
+                          ))}
+                        </select>
+                        <Button
+                          kind="primary"
+                          size="sm"
+                          onClick={() => docInputRef.current?.click()}
+                        >
+                          <Upload className="w-3.5 h-3.5" />
+                          <span>Subir PDF / archivo</span>
+                        </Button>
+                      </div>
+                    </div>
+
+                    {workerVaultDocs.length === 0 ? (
+                      <div className="py-5 text-center text-[12.5px] text-[var(--muted)] border border-dashed border-[var(--border)] rounded-[6px]">
+                        Aún no hay documentos personales (DNI, CV, contrato) guardados para este trabajador.
+                      </div>
+                    ) : (
+                      <div className="border border-[var(--border)] rounded-[6px] overflow-x-auto">
+                        <table className="w-full text-left border-collapse text-[12.5px]">
+                          <thead>
+                            <tr className="bg-[var(--surface-subtle)] text-[11.5px] font-semibold text-[var(--muted)]">
+                              <th className="px-3 py-1.5">Tipo</th>
+                              <th className="px-3 py-1.5">Archivo</th>
+                              <th className="px-3 py-1.5">Resguardo</th>
+                              <th className="px-3 py-1.5 text-right">Tamaño</th>
+                              <th className="px-3 py-1.5">Fecha</th>
+                              <th className="px-3 py-1.5 text-right">Acciones</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {workerVaultDocs.map((doc) => (
+                              <tr key={doc.id} className="border-t border-[var(--border)]">
+                                <td className="px-3 py-1.5 font-medium">{doc.categoria}</td>
+                                <td className="px-3 py-1.5 truncate max-w-[220px]" title={doc.nombre}>
+                                  {doc.nombre}
                                 </td>
-                                <td className="px-3 py-1.5 text-right">
-                                  <Button
-                                    size="sm"
-                                    onClick={() => {
-                                      closeProfile();
-                                      onOpenDocument(d.id);
-                                    }}
-                                  >
-                                    Revisar / OCR
-                                  </Button>
+                                <td className="px-3 py-1.5 text-[var(--muted)]">
+                                  {doc.almacen === 'pc_hidden' ? 'Carpeta oculta PC' : 'Bóveda local'}
+                                </td>
+                                <td className="px-3 py-1.5 text-right font-mono tabular-nums text-[var(--muted)]">
+                                  {formatBytes(doc.sizeBytes)}
+                                </td>
+                                <td className="px-3 py-1.5 font-mono tabular-nums text-[11.5px] text-[var(--muted)]">
+                                  {doc.fechaSubida}
+                                </td>
+                                <td className="px-3 py-1.5 text-right whitespace-nowrap">
+                                  <div className="inline-flex items-center gap-1.5">
+                                    <Button size="sm" onClick={() => handleOpenProtectedDoc(doc)}>
+                                      <Eye className="w-3.5 h-3.5" />
+                                      <span>Ver</span>
+                                    </Button>
+                                    <Button
+                                      size="sm"
+                                      onClick={() => handleDownloadProtectedDoc(doc)}
+                                    >
+                                      <Download className="w-3.5 h-3.5" />
+                                    </Button>
+                                    <Button
+                                      size="sm"
+                                      kind="danger"
+                                      onClick={() => handleDeleteProtectedDoc(doc)}
+                                    >
+                                      <Trash2 className="w-3.5 h-3.5" />
+                                    </Button>
+                                  </div>
                                 </td>
                               </tr>
-                            ))
-                        )}
-                      </tbody>
-                    </table>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Existing Attendance / Period Documents Section */}
+                  <div className="space-y-2">
+                    <div className="text-[12.5px] font-semibold flex items-center gap-1.5">
+                      <FileText className="w-3.5 h-3.5 text-[var(--muted)]" />
+                      <span>Documentos vinculados al mes (asistencia / OCR)</span>
+                    </div>
+                    <div className="bg-[var(--surface)] border border-[var(--border)] rounded-[6px] overflow-x-auto">
+                      <table className="w-full text-left border-collapse text-[13px]">
+                        <thead>
+                          <tr className="bg-[var(--surface-subtle)] text-[12px] font-semibold text-[var(--muted)]">
+                            <th className="px-3 py-1.5">Documento</th>
+                            <th className="px-3 py-1.5">Estado</th>
+                            <th className="px-3 py-1.5"></th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {currentMonthLinks.flatMap((l) =>
+                            db.documents
+                              .filter((d) => d.pago === l.id && !d.eliminado)
+                              .map((d) => (
+                                <tr key={d.id} className="border-t border-[var(--border)]">
+                                  <td className="px-3 py-1.5">{d.nombre}</td>
+                                  <td className="px-3 py-1.5">
+                                    <StatusBadge
+                                      text={d.confirmado ? 'Revisado' : 'Pendiente'}
+                                      tone={d.confirmado ? 'success' : 'warning'}
+                                    />
+                                  </td>
+                                  <td className="px-3 py-1.5 text-right">
+                                    <Button
+                                      size="sm"
+                                      onClick={() => {
+                                        closeProfile();
+                                        onOpenDocument(d.id);
+                                      }}
+                                    >
+                                      Revisar / OCR
+                                    </Button>
+                                  </td>
+                                </tr>
+                              ))
+                          )}
+                        </tbody>
+                      </table>
+                    </div>
                   </div>
                 </div>
               )}
@@ -816,6 +2178,51 @@ export function PersonalView({
         )}
       </Modal>
 
+      {/* Visor inline seguro para PDF / imagen del legajo */}
+      <Modal
+        open={Boolean(docPreview)}
+        onClose={closeDocPreview}
+        title={docPreview ? `${docPreview.meta.categoria} · ${docPreview.meta.nombre}` : 'Documento'}
+        subtitle={
+          docPreview
+            ? `${formatBytes(docPreview.meta.sizeBytes)} · SHA-256 ${docPreview.meta.sha256.slice(0, 12)}`
+            : undefined
+        }
+        maxWidth="max-w-4xl"
+        footer={
+          docPreview ? (
+            <>
+              <Button onClick={() => handleDownloadProtectedDoc(docPreview.meta)}>
+                <Download className="w-3.5 h-3.5" />
+                <span>Descargar copia</span>
+              </Button>
+              <Button kind="primary" onClick={closeDocPreview}>
+                Cerrar
+              </Button>
+            </>
+          ) : null
+        }
+      >
+        {docPreview && (
+          <div className="bg-[var(--bg)] border border-[var(--border)] rounded-[6px] overflow-hidden">
+            {docPreview.meta.mimeType === 'application/pdf' ||
+            /\.pdf$/i.test(docPreview.meta.nombre) ? (
+              <iframe
+                src={docPreview.blobUrl}
+                title={docPreview.meta.nombre}
+                className="w-full h-[68vh] bg-white"
+              />
+            ) : (
+              <img
+                src={docPreview.blobUrl}
+                alt={docPreview.meta.nombre}
+                className="w-full max-h-[68vh] object-contain mx-auto"
+              />
+            )}
+          </div>
+        )}
+      </Modal>
+
       {/* Nueva / Editar Ficha Modal */}
       <Modal
         open={newPersonOpen}
@@ -826,7 +2233,8 @@ export function PersonalView({
           <>
             <Button onClick={() => setNewPersonOpen(false)}>Cancelar</Button>
             <Button kind="primary" onClick={handleSavePerson}>
-              Guardar ficha
+              <Lock className="w-3.5 h-3.5" />
+              <span>Guardar ficha</span>
             </Button>
           </>
         }
@@ -854,22 +2262,37 @@ export function PersonalView({
         </form>
       </Modal>
 
-      {/* Agregar Vínculo Modal */}
+      {/* Agregar / Editar Vínculo Modal */}
       <Modal
         open={addLinkOpen}
-        onClose={() => setAddLinkOpen(false)}
-        title={`Nuevo vínculo para ${activePerson?.nombres || ''}`}
+        onClose={() => {
+          setAddLinkOpen(false);
+          setEditingLinkId(null);
+        }}
+        title={
+          editingLinkId
+            ? `Editar vínculo de ${activePerson?.nombres || ''}`
+            : `Nuevo vínculo para ${activePerson?.nombres || ''}`
+        }
         maxWidth="max-w-md"
         footer={
           <>
-            <Button onClick={() => setAddLinkOpen(false)}>Cancelar</Button>
-            <Button kind="primary" onClick={handleAddLink}>
-              Agregar vínculo
+            <Button
+              onClick={() => {
+                setAddLinkOpen(false);
+                setEditingLinkId(null);
+              }}
+            >
+              Cancelar
+            </Button>
+            <Button kind="primary" onClick={handleSaveLinkModal}>
+              <Lock className="w-3.5 h-3.5" />
+              <span>{editingLinkId ? 'Guardar cambios' : 'Agregar vínculo'}</span>
             </Button>
           </>
         }
       >
-        <form onSubmit={handleAddLink} className="space-y-3 text-[13px]">
+        <form onSubmit={handleSaveLinkModal} className="space-y-3 text-[13px]">
           <div className="flex flex-wrap gap-1.5">
             {KNOWN_COMPANIES.map((comp) => (
               <button
@@ -934,7 +2357,8 @@ export function PersonalView({
           <>
             <Button onClick={() => setBankPayId(null)}>Cancelar</Button>
             <Button kind="primary" onClick={handleSaveBank}>
-              Guardar datos
+              <Lock className="w-3.5 h-3.5" />
+              <span>Guardar datos</span>
             </Button>
           </>
         }

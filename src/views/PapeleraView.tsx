@@ -20,7 +20,16 @@ interface TrashRow {
 }
 
 export function PapeleraView() {
-  const { db, mutate, recentTrash, setRecentTrash, confirm, toast, alertError } = useApp();
+  const {
+    db,
+    mutate,
+    recentTrash,
+    setRecentTrash,
+    toast,
+    alertError,
+    requestWorkerAuth,
+    recordWorkerLog,
+  } = useApp();
   const [selectedKeys, setSelectedKeys] = useState<string[]>([]);
 
   const entries = useMemo<TrashRow[]>(() => {
@@ -113,33 +122,62 @@ export function PapeleraView() {
   }, [db]);
 
   const recoverItems = (items: { table: TrashTable; id: string }[]) => {
-    try {
-      mutate((d) => {
+    const needsAuth = items.some((i) => i.table === 'pagos' || i.table === 'periodos');
+    const executeRecover = async () => {
+      try {
+        mutate((d) => {
+          for (const item of items) {
+            deleteOrRestoreItem(d, item.table, item.id, true);
+          }
+        });
         for (const item of items) {
-          deleteOrRestoreItem(d, item.table, item.id, true);
+          if (item.table === 'pagos') {
+            const pay = db.pays.find((p) => p.id === item.id);
+            const per = pay ? db.people.find((x) => x.id === pay.persona) : undefined;
+            const fullName = per ? `${per.apellidos} ${per.nombres}`.trim() : item.id;
+            await recordWorkerLog({
+              accion: 'Recuperar vínculo salarial',
+              trabajador: fullName,
+              personaId: pay?.persona,
+              detalle: pay ? `${pay.empresa} · ${pay.regimen}` : `Pago #${item.id}`,
+            });
+          }
         }
-      });
-      setRecentTrash((prev) =>
-        prev.filter((x) => !items.some((i) => i.table === x.table && i.id === x.id))
+        setRecentTrash((prev) =>
+          prev.filter((x) => !items.some((i) => i.table === x.table && i.id === x.id))
+        );
+        setSelectedKeys([]);
+        toast(`${items.length} elemento(s) recuperados`);
+      } catch (err) {
+        alertError('No se pudo recuperar', err);
+      }
+    };
+
+    if (needsAuth) {
+      requestWorkerAuth(
+        `Recuperar ${items.length} vínculo(s)/periodo(s) de Papelera`,
+        executeRecover
       );
-      setSelectedKeys([]);
-      toast(`${items.length} elemento(s) recuperados`);
-    } catch (err) {
-      alertError('No se pudo recuperar', err);
+    } else {
+      void executeRecover();
     }
   };
 
   const handlePermanentDelete = (row: TrashRow) => {
-    confirm({
-      title: 'Eliminar definitivamente',
-      message: `¿Eliminar para siempre "${row.description}"? Esta acción no se puede deshacer.`,
-      confirmLabel: 'Eliminar definitivamente',
-      danger: true,
-      onConfirm: () => {
+    requestWorkerAuth(
+      `Eliminar definitivamente "${row.description}"`,
+      async () => {
         try {
           mutate((d) => {
             purgeItem(d, row.table, row.id);
           });
+          if (row.table === 'pagos' || row.table === 'periodos') {
+            await recordWorkerLog({
+              accion: `Eliminar definitivo (${row.kind})`,
+              trabajador: row.description,
+              detalle: `Periodo: ${row.period}`,
+            });
+          }
           setRecentTrash((prev) =>
             prev.filter((x) => !(x.table === row.table && x.id === row.id))
           );
@@ -147,21 +185,24 @@ export function PapeleraView() {
         } catch (err) {
           alertError('No se pudo eliminar', err);
         }
-      },
-    });
+      }
+    );
   };
 
   const handleEmptyTrash = () => {
     if (entries.length === 0) return;
-    confirm({
-      title: 'Vaciar papelera',
-      message: `¿Eliminar definitivamente los ${entries.length} registro(s) de la papelera? Esta acción no se puede deshacer.`,
-      confirmLabel: 'Vaciar papelera',
-      danger: true,
-      onConfirm: () => {
+    const totalCount = entries.length;
+    requestWorkerAuth(
+      `Vaciar definitivamente ${totalCount} elemento(s) de la Papelera`,
+      async () => {
         try {
           mutate((d) => {
             purgeAllTrash(d);
+          });
+          await recordWorkerLog({
+            accion: 'Vaciar papelera',
+            trabajador: 'Varios',
+            detalle: `${totalCount} registro(s) eliminados definitivamente`,
           });
           setRecentTrash([]);
           setSelectedKeys([]);
@@ -169,8 +210,8 @@ export function PapeleraView() {
         } catch (err) {
           alertError('Vaciar papelera', err);
         }
-      },
-    });
+      }
+    );
   };
 
   return (

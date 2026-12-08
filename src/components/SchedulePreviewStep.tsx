@@ -8,6 +8,7 @@ import {
   Clock,
   FileSpreadsheet,
   Image as ImageIcon,
+  Plus,
   Search,
   Trash2,
   UserCheck,
@@ -15,11 +16,12 @@ import {
 } from 'lucide-react';
 import {
   recomputeScheduleGroupHours,
+  type DetectedScheduleEntry,
   type DetectedScheduleGroup,
   type RosterCandidate,
   type WorkbookScheduleScanResult,
 } from '../excel';
-import { durationLabel } from '../motor';
+import { durationLabel, extractTimeMarks } from '../motor';
 import { Button, StatusBadge } from './UI';
 
 export interface ScheduleCalcSettings {
@@ -220,6 +222,9 @@ export function SchedulePreviewStep({
   const [filter, setFilter] = useState<GroupFilter>('all');
   const [expandedKeys, setExpandedKeys] = useState<Record<string, boolean>>({});
   const [imageOpenKeys, setImageOpenKeys] = useState<Record<string, boolean>>({});
+  const [newDayDrafts, setNewDayDrafts] = useState<
+    Record<string, { date: string; marks: string; isAbsent: boolean }>
+  >({});
 
   const roster = scanResult?.roster || [];
   const rosterById = useMemo(() => {
@@ -354,6 +359,45 @@ export function SchedulePreviewStep({
         }
       );
     });
+  };
+
+  const handleAddManualDay = (groupKey: string) => {
+    const draft = newDayDrafts[groupKey];
+    if (!draft || !/^\d{4}-\d{2}-\d{2}$/.test(draft.date)) return;
+    const marks = draft.isAbsent ? [] : extractTimeMarks(draft.marks);
+    const entry: DetectedScheduleEntry = {
+      date: draft.date,
+      marks,
+      breakMin: calcSettings.refrigerioMin,
+      expected: calcSettings.defaultExpected,
+      status: draft.isAbsent ? 'Inasistencia' : 'Marcado',
+      overnight: false,
+      approved: true,
+      manual: draft.isAbsent ? 0 : marks.length === 0 ? calcSettings.defaultExpected : null,
+      note: draft.isAbsent
+        ? 'Falta agregada en revisión'
+        : marks.length > 0
+          ? 'Marcaciones ingresadas manualmente'
+          : 'Asistió (manual)',
+      brutasMin: 0,
+      netasMin: 0,
+      calcStatus: 'OTRO',
+      calcNote: '',
+    };
+    updateGroup(groupKey, (g) => {
+      const nextEntries = [...g.entries.filter((e) => e.date !== draft.date), entry];
+      return recomputeScheduleGroupHours(
+        { ...g, entries: nextEntries },
+        {
+          refrigerioMin: calcSettings.refrigerioMin,
+          autoApproveComplete: calcSettings.autoApproveComplete,
+        }
+      );
+    });
+    setNewDayDrafts((prev) => ({
+      ...prev,
+      [groupKey]: { date: draft.date, marks: '', isAbsent: false },
+    }));
   };
 
   const handleConfirmAllReady = () => {
@@ -547,15 +591,20 @@ export function SchedulePreviewStep({
         <div className="space-y-2 max-h-[42vh] overflow-y-auto pr-0.5">
           {filteredGroups.map((grp) => {
             const expanded = Boolean(expandedKeys[grp.groupKey]);
+            const imageShown =
+              imageOpenKeys[grp.groupKey] ??
+              (grp.sourceKind === 'image_ocr' && grp.entries.length === 0);
             const assigned = grp.assignedPayId ? rosterById.get(grp.assignedPayId) : null;
             const grpConfirmed = grp.entries.filter((e) => e.approved).length;
             const grpReview = grp.entries.filter((e) => !e.approved).length;
+            const needsManualImage =
+              !grp.ignored && grp.sourceKind === 'image_ocr' && grp.entries.length === 0;
 
             const statusTone = grp.ignored
               ? 'neutral'
               : !grp.assignedPayId
                 ? 'danger'
-                : grp.matchConfidence === 'ambiguous' || grpReview > 0
+                : grp.matchConfidence === 'ambiguous' || grpReview > 0 || needsManualImage
                   ? 'warning'
                   : 'success';
 
@@ -565,9 +614,11 @@ export function SchedulePreviewStep({
                 ? 'Sin asignar'
                 : grp.matchConfidence === 'ambiguous'
                   ? 'Confirmar persona'
-                  : grpReview > 0
-                    ? `${grpReview} día(s) por revisar`
-                    : 'Listo / Confirmado';
+                  : needsManualImage
+                    ? 'Revisar imagen'
+                    : grpReview > 0
+                      ? `${grpReview} día(s) por revisar`
+                      : 'Listo / Confirmado';
 
             return (
               <div
@@ -619,12 +670,12 @@ export function SchedulePreviewStep({
                           onClick={() =>
                             setImageOpenKeys((prev) => ({
                               ...prev,
-                              [grp.groupKey]: !prev[grp.groupKey],
+                              [grp.groupKey]: !imageShown,
                             }))
                           }
                         >
                           <ImageIcon className="w-3.5 h-3.5" />
-                          <span>{imageOpenKeys[grp.groupKey] ? 'Ocultar imagen' : 'Ver imagen'}</span>
+                          <span>{imageShown ? 'Ocultar imagen' : 'Ver imagen'}</span>
                         </Button>
                       )}
                       <Button
@@ -695,7 +746,7 @@ export function SchedulePreviewStep({
                     </div>
                   )}
 
-                  {grp.previewImageUrl && imageOpenKeys[grp.groupKey] && (
+                  {grp.previewImageUrl && imageShown && (
                     <div className="p-2 rounded-[6px] border border-[var(--border)] bg-[var(--bg)] overflow-x-auto">
                       <img
                         src={grp.previewImageUrl}
@@ -708,7 +759,7 @@ export function SchedulePreviewStep({
 
                 {/* Expandable Daily Table */}
                 {expanded && (
-                  <div className="border-t border-[var(--border)] bg-[var(--bg)] overflow-x-auto max-h-60">
+                  <div className="border-t border-[var(--border)] bg-[var(--bg)] overflow-x-auto max-h-72">
                     <table className="w-full text-left border-collapse text-[12px]">
                       <thead className="sticky top-0 bg-[var(--surface-subtle)] border-b border-[var(--border)] text-[var(--muted)]">
                         <tr>
@@ -798,6 +849,62 @@ export function SchedulePreviewStep({
                         ))}
                       </tbody>
                     </table>
+                    <div className="px-3 py-2 border-t border-[var(--border)] bg-[var(--surface-subtle)] flex flex-wrap items-center gap-2 text-[12px]">
+                      <span className="text-[var(--muted)] font-medium">Agregar día:</span>
+                      <input
+                        type="date"
+                        value={newDayDrafts[grp.groupKey]?.date || ''}
+                        onChange={(e) =>
+                          setNewDayDrafts((prev) => ({
+                            ...prev,
+                            [grp.groupKey]: {
+                              date: e.target.value,
+                              marks: prev[grp.groupKey]?.marks || '',
+                              isAbsent: prev[grp.groupKey]?.isAbsent || false,
+                            },
+                          }))
+                        }
+                        className="bg-[var(--surface)] border border-[var(--border)] rounded-[5px] px-2 py-1 font-mono"
+                      />
+                      <input
+                        type="text"
+                        disabled={Boolean(newDayDrafts[grp.groupKey]?.isAbsent)}
+                        value={newDayDrafts[grp.groupKey]?.marks || ''}
+                        onChange={(e) =>
+                          setNewDayDrafts((prev) => ({
+                            ...prev,
+                            [grp.groupKey]: {
+                              date: prev[grp.groupKey]?.date || '',
+                              marks: e.target.value,
+                              isAbsent: prev[grp.groupKey]?.isAbsent || false,
+                            },
+                          }))
+                        }
+                        placeholder="Ej: 08:00 17:00"
+                        className="bg-[var(--surface)] border border-[var(--border)] rounded-[5px] px-2 py-1 font-mono w-40 disabled:opacity-50"
+                      />
+                      <label className="inline-flex items-center gap-1 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={Boolean(newDayDrafts[grp.groupKey]?.isAbsent)}
+                          onChange={(e) =>
+                            setNewDayDrafts((prev) => ({
+                              ...prev,
+                              [grp.groupKey]: {
+                                date: prev[grp.groupKey]?.date || '',
+                                marks: prev[grp.groupKey]?.marks || '',
+                                isAbsent: e.target.checked,
+                              },
+                            }))
+                          }
+                        />
+                        <span>Inasistencia</span>
+                      </label>
+                      <Button size="sm" onClick={() => handleAddManualDay(grp.groupKey)}>
+                        <Plus className="w-3.5 h-3.5" />
+                        <span>Agregar</span>
+                      </Button>
+                    </div>
                   </div>
                 )}
               </div>

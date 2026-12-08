@@ -1,8 +1,10 @@
 import React, { createContext, useContext, useEffect, useState, useCallback, useRef } from 'react';
-import type { AppDatabase, ModuleName } from './types';
+import type { AppDatabase, ModuleName, WorkerSecurityLogEntry } from './types';
 import { MONTHS } from './types';
 import { createSeedDatabase } from './seed';
 import { syncOfficialHolidays } from './holidays';
+import { uid } from './services';
+import { buildChainedLogEntry, persistVaultLogEntry, readVaultLogs } from './vault';
 
 const STORAGE_KEY = 'gpi_ercon_web_db_v54';
 const SESSION_UNLOCK_KEY = 'gpi_ercon_session_unlocked_v1';
@@ -11,6 +13,8 @@ function normalizeDatabase(parsed: AppDatabase): AppDatabase {
   return {
     ...parsed,
     years: Array.isArray(parsed.years) ? parsed.years : [],
+    workerDocs: Array.isArray(parsed.workerDocs) ? parsed.workerDocs : [],
+    workerSecurityLogs: Array.isArray(parsed.workerSecurityLogs) ? parsed.workerSecurityLogs : [],
     settings: {
       theme: parsed.settings?.theme === 'light' ? 'light' : 'dark',
       hoverHelp: parsed.settings?.hoverHelp ?? true,
@@ -108,6 +112,17 @@ interface AppContextValue {
   setUnlocked: (u: boolean) => void;
   holidaysLoading: boolean;
   refreshHolidays: (showFeedback?: boolean) => Promise<void>;
+  authPrompt: { actionLabel: string; onAuthorized: () => void | Promise<void> } | null;
+  closeAuthPrompt: () => void;
+  requestWorkerAuth: (actionLabel: string, onAuthorized: () => void | Promise<void>) => void;
+  recordWorkerLog: (params: {
+    accion: string;
+    trabajador: string;
+    personaId?: string;
+    detalle: string;
+  }) => Promise<WorkerSecurityLogEntry>;
+  konamiModalOpen: boolean;
+  setKonamiModalOpen: React.Dispatch<React.SetStateAction<boolean>>;
 }
 
 const AppContext = createContext<AppContextValue | null>(null);
@@ -177,6 +192,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [newMonthModalOpen, setNewMonthModalOpen] = useState<boolean>(false);
   const [helpModalOpen, setHelpModalOpen] = useState<boolean>(false);
   const [shortcutsModalOpen, setShortcutsModalOpen] = useState<boolean>(false);
+  const [authPrompt, setAuthPrompt] = useState<{
+    actionLabel: string;
+    onAuthorized: () => void | Promise<void>;
+  } | null>(null);
+  const [konamiModalOpen, setKonamiModalOpen] = useState<boolean>(false);
   const [unlocked, setUnlockedState] = useState<boolean>(() => {
     if (!db.settings.passwordHash) return true;
     try {
@@ -308,6 +328,67 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     [mutate, toast]
   );
 
+  const closeAuthPrompt = useCallback(() => {
+    setAuthPrompt(null);
+  }, []);
+
+  const requestWorkerAuth = useCallback(
+    (actionLabel: string, onAuthorized: () => void | Promise<void>) => {
+      setAuthPrompt({ actionLabel, onAuthorized });
+    },
+    []
+  );
+
+  const logLockRef = useRef<Promise<void>>(Promise.resolve());
+
+  const recordWorkerLog = useCallback(
+    async (params: {
+      accion: string;
+      trabajador: string;
+      personaId?: string;
+      detalle: string;
+    }): Promise<WorkerSecurityLogEntry> => {
+      let created!: WorkerSecurityLogEntry;
+      const run = logLockRef.current.then(async () => {
+        const currentLogs = dbRef.current.workerSecurityLogs || [];
+        created = await buildChainedLogEntry(currentLogs, {
+          id: uid(),
+          fecha: new Date().toISOString().slice(0, 19).replace('T', ' '),
+          ...params,
+        });
+        mutate((d) => {
+          d.workerSecurityLogs = [created, ...(d.workerSecurityLogs || [])].slice(0, 2000);
+        });
+        await persistVaultLogEntry(created);
+      });
+      logLockRef.current = run.catch(() => {});
+      await run;
+      return created;
+    },
+    [mutate]
+  );
+
+  useEffect(() => {
+    let active = true;
+    void readVaultLogs().then((vaultEntries) => {
+      if (!active || vaultEntries.length === 0) return;
+      const currentLogs = dbRef.current.workerSecurityLogs || [];
+      const existingIds = new Set(currentLogs.map((e) => e.id));
+      const missing = vaultEntries.filter((e) => !existingIds.has(e.id));
+      if (missing.length > 0) {
+        mutate((d) => {
+          const merged = [...(d.workerSecurityLogs || []), ...missing].sort((a, b) =>
+            b.fecha.localeCompare(a.fecha)
+          );
+          d.workerSecurityLogs = merged.slice(0, 2000);
+        });
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [mutate]);
+
   useEffect(() => {
     void refreshHolidays(false);
   }, [refreshHolidays]);
@@ -365,6 +446,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         setUnlocked,
         holidaysLoading,
         refreshHolidays,
+        authPrompt,
+        closeAuthPrompt,
+        requestWorkerAuth,
+        recordWorkerLog,
+        konamiModalOpen,
+        setKonamiModalOpen,
       }}
     >
       {children}

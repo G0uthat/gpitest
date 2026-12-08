@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { MONTHS } from '../types';
 import { useApp } from '../store';
-import { addAudit, copyPeriod } from '../services';
+import { addAudit, copyPeriod, syncRecurringRegimesToPeriod } from '../services';
 import { Button, Modal } from './UI';
 
 export function PeriodWizardModal() {
@@ -49,6 +49,7 @@ export function PeriodWizardModal() {
       }
       let newId = 1;
       let copiedCount = 0;
+      let recurringCount = 0;
       mutate((d) => {
         newId = d.periods.reduce((max, p) => Math.max(max, p.id), 0) + 1;
         d.periods.push({ id: newId, anio: y, mes: m, cerrado: 0, eliminado: 0 });
@@ -56,13 +57,15 @@ export function PeriodWizardModal() {
         if (copyFromCurrent && pid) {
           copiedCount = copyPeriod(d, pid, newId, onlyActive);
         }
+        recurringCount = syncRecurringRegimesToPeriod(d, newId);
         addAudit(d, 'Crear periodo', `${m} ${y} (#${newId})`);
       });
       selectPeriod(y, newId);
       setNewMonthModalOpen(false);
+      const totalAdded = copiedCount + recurringCount;
       toast(
-        copyFromCurrent && pid
-          ? `Mes ${m} ${y} creado (${copiedCount} vínculos copiados)`
+        totalAdded > 0
+          ? `Mes ${m} ${y} creado (${totalAdded} vínculo(s) cargados)`
           : `Mes ${m} ${y} creado`
       );
     } catch (err) {

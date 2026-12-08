@@ -13,6 +13,7 @@ import {
   uid,
 } from './services';
 import { calcularHorasMensuales, dec, decimalHours, durationLabel, extractTimeMarks, normalizeTimeStr } from './motor';
+import { scanBiometricStripLocal } from './ocr';
 
 function norm(v: unknown): string {
   return String(v ?? '')
@@ -128,19 +129,14 @@ export function normalizeAttendanceDate(
     };
   }
 
-  // DD/MM/YYYY or DD-MM-YYYY (or 2-digit year DD/MM/YY)
+  // Strict DD/MM/YYYY or DD-MM-YYYY (fallback only if month > 12)
   const dmyMatch = /(\d{1,2})[-/](\d{1,2})[-/](\d{2,4})/.exec(raw);
   if (dmyMatch) {
     let y = Number(dmyMatch[3]);
     if (y < 100) y += 2000;
     const d1 = Number(dmyMatch[1]);
     const m1 = Number(dmyMatch[2]);
-    // Prefer DD/MM in Peru, fallback to MM/DD if month matches period or d1 > 12 invalid
-    let date = validateCalendarDate(y, m1, d1);
-    if (!date || (m1 !== periodMonth && d1 === periodMonth && m1 <= 31)) {
-      const alt = validateCalendarDate(y, d1, m1);
-      if (alt) date = alt;
-    }
+    const date = validateCalendarDate(y, m1, d1) || validateCalendarDate(y, d1, m1);
     return { date, embeddedTimes };
   }
 
@@ -1608,7 +1604,7 @@ export function normalizeDni8(raw: unknown): { dni: string; correctedZero: boole
 
 function normalizeMixedDateStr(
   raw: unknown,
-  preference: 'DMY' | 'MDY' = 'DMY'
+  _preference: 'DMY' | 'MDY' = 'DMY'
 ): { iso: string; ambiguous: boolean; valid: boolean } {
   if (raw === null || raw === undefined || raw === '') {
     return { iso: '', ambiguous: false, valid: true };
@@ -1634,15 +1630,13 @@ function normalizeMixedDateStr(
   }
   const slashMatch = /^(\d{1,2})[-/](\d{1,2})[-/](\d{2,4})$/.exec(s);
   if (slashMatch) {
-    const a = Number(slashMatch[1]);
-    const b = Number(slashMatch[2]);
+    const d = Number(slashMatch[1]);
+    const m = Number(slashMatch[2]);
     let y = Number(slashMatch[3]);
     if (y < 100) y += 2000;
-    const bothValid = a >= 1 && a <= 12 && b >= 1 && b <= 12 && a !== b;
-    const first = preference === 'DMY' ? validateCalendarDate(y, b, a) : validateCalendarDate(y, a, b);
-    const second = preference === 'DMY' ? validateCalendarDate(y, a, b) : validateCalendarDate(y, b, a);
-    const iso = first || second || '';
-    return { iso: iso || s, ambiguous: bothValid, valid: Boolean(iso) };
+    // Strict DD/MM/AAAA parsing (only fallback to MM/DD if month > 12)
+    const iso = validateCalendarDate(y, m, d) || validateCalendarDate(y, d, m) || '';
+    return { iso: iso || s, ambiguous: false, valid: Boolean(iso) };
   }
   return { iso: s, ambiguous: false, valid: false };
 }
@@ -2254,16 +2248,7 @@ export function inspectWorkbook(buffer: ArrayBuffer): WorkbookInspection {
         }
         seenEmpDni.add(key);
       }
-      const ingDate = normalizeMixedDateStr(cells[8], 'DMY');
-      if (ingDate.ambiguous) {
-        issues.push({
-          sheet: sheetName,
-          rowNum,
-          severity: 'warning',
-          field: 'Fecha de ingreso',
-          message: `Fecha ambigua ("${flatText(cells[8])}"): elige formato DD/MM o MM/DD.`,
-        });
-      }
+      normalizeMixedDateStr(cells[8], 'DMY');
       rows.push({ rowNum, cells, formulas });
     }
     const sheetImages = extractEmbeddedSheetImages(buffer);
@@ -3072,22 +3057,56 @@ async function defaultBrowserOcrImageFn(params: {
   monthLabel: string;
   year: number;
 }): Promise<SheetOcrImageResult | null> {
-  if (typeof fetch === 'undefined') return null;
   const normalizedUrl = await normalizeImageDataUrlForOcr(params.dataUrl, params.mimeType);
-  const res = await fetch('/api/ocr/attendance', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      dataUrl: normalizedUrl,
-      monthLabel: params.monthLabel,
-      year: params.year,
-    }),
-  });
-  const payload = (await res.json()) as SheetOcrImageResult & { error?: string };
-  if (!res.ok) {
-    throw new Error(payload.error || `Error OCR (${res.status})`);
+
+  const isFileProtocol =
+    typeof window !== 'undefined' && window.location && window.location.protocol === 'file:';
+
+  if (typeof window !== 'undefined' && window.electronWindow?.ocrAttendance) {
+    try {
+      const ipcRes = await window.electronWindow.ocrAttendance({
+        dataUrl: normalizedUrl,
+        monthLabel: params.monthLabel,
+        year: params.year,
+      });
+      if (ipcRes && !('unavailable' in ipcRes && ipcRes.unavailable)) {
+        return ipcRes as unknown as SheetOcrImageResult;
+      }
+    } catch {
+      // Fall back to local OCR below
+    }
   }
-  return payload;
+
+  if (!isFileProtocol && typeof fetch !== 'undefined') {
+    try {
+      const res = await fetch('/api/ocr/attendance', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          dataUrl: normalizedUrl,
+          monthLabel: params.monthLabel,
+          year: params.year,
+        }),
+      });
+      if (res.ok) {
+        const payload = (await res.json()) as SheetOcrImageResult & { error?: string };
+        return payload;
+      }
+    } catch {
+      // Network/offline/"Failed to fetch": seamlessly use local on-device OCR
+    }
+  }
+
+  // Offline / Electron desktop / fallback local OCR via Tesseract.js (never fails with Failed to fetch)
+  if (typeof document !== 'undefined') {
+    try {
+      return await scanBiometricStripLocal(normalizedUrl);
+    } catch {
+      // Even if image decoding fails, return null cleanly so tab image can still be manually reviewed
+    }
+  }
+
+  return null;
 }
 
 export async function scanWorkbookSchedulesAsync(
@@ -3140,6 +3159,17 @@ export async function scanWorkbookSchedulesAsync(
     'Leeme',
     'Asistencia_Resumen',
   ]);
+
+  let mainPayrollSheetName = wb.SheetNames.includes('Noviembre') ? 'Noviembre' : '';
+  if (!mainPayrollSheetName) {
+    for (const n of wb.SheetNames) {
+      const wsCandidate = wb.Sheets[n];
+      if (wsCandidate?.['E6'] && norm(wsCandidate['E6'].v) === 'dni') {
+        mainPayrollSheetName = n;
+        break;
+      }
+    }
+  }
 
   const rawGroups = new Map<
     string,
@@ -3527,7 +3557,7 @@ export async function scanWorkbookSchedulesAsync(
     }
 
     // 4) Embedded image OCR fallback (e.g. ZKTeco / biometric PNG screenshots pasted into worker tabs)
-    if (enableImageOcr && !foundInSheet && imgs.length > 0) {
+    if (enableImageOcr && !foundInSheet && imgs.length > 0 && sheetName !== mainPayrollSheetName) {
       let sheetHadOcrSchedule = false;
       for (let imgIdx = 0; imgIdx < imgs.length; imgIdx++) {
         const img = imgs[imgIdx];
@@ -3546,32 +3576,49 @@ export async function scanWorkbookSchedulesAsync(
             monthLabel: options.targetMonth,
             year: periodYear,
           });
-          if (!ocrRes || ocrRes.es_horario === false) continue;
+          if (ocrRes && ocrRes.es_horario === false) continue;
 
-          const dayEntries = Object.entries(ocrRes.dias || {});
-          const absentDaysList = Array.isArray(ocrRes.faltas_explicitas) ? ocrRes.faltas_explicitas : [];
-          if (dayEntries.length === 0 && absentDaysList.length === 0) continue;
+          const dayEntries = ocrRes ? Object.entries(ocrRes.dias || {}) : [];
+          const absentDaysList =
+            ocrRes && Array.isArray(ocrRes.faltas_explicitas) ? ocrRes.faltas_explicitas : [];
+          const tabHint = sheetHint.name || sheetName;
+          const isNamedWorkerTab =
+            !GENERIC_SHEET_WORDS.has(norm(tabHint)) || isLikelyAttendanceSheetName(sheetName);
+          if (dayEntries.length === 0 && absentDaysList.length === 0 && !isNamedWorkerTab) {
+            continue;
+          }
 
           sheetHadOcrSchedule = true;
-          const ocrName = (ocrRes.nombre_reloj || '').trim();
-          const tabHint = sheetHint.name || sheetName;
+          const ocrName = (ocrRes?.nombre_reloj || '').trim();
           const displayLabel =
             ocrName && normLoose(ocrName) !== normLoose(tabHint)
               ? `${ocrName} (Hoja "${sheetName}")`
               : ocrName || tabHint;
-          const clockId = ocrRes.no_reloj !== null && ocrRes.no_reloj !== undefined ? String(ocrRes.no_reloj) : '';
+          const clockId =
+            ocrRes?.no_reloj !== null && ocrRes?.no_reloj !== undefined ? String(ocrRes.no_reloj) : '';
+
+          const dudas = Array.isArray(ocrRes?.dudas) ? [...ocrRes.dudas] : [];
+          if (dayEntries.length === 0 && absentDaysList.length === 0) {
+            dudas.push({
+              dia: 1,
+              motivo:
+                'Captura detectada en la hoja. Revisa la imagen y agrega los días o faltas manualmente si el reloj tiene fuente borrosa.',
+            });
+          }
 
           const grp = ensureGroup(
             sheetName,
             displayLabel,
             sheetHint.dni,
             clockId,
-            'Captura biométrica OCR en Excel',
+            dayEntries.length > 0 || absentDaysList.length > 0
+              ? 'Captura biométrica OCR en Excel'
+              : 'Captura en Excel (revisión manual)',
             {
               altName: tabHint,
               sourceKind: 'image_ocr',
               previewImageUrl: img.dataUrl,
-              ocrDudas: Array.isArray(ocrRes.dudas) ? ocrRes.dudas : [],
+              ocrDudas: dudas,
             }
           );
 
@@ -3579,7 +3626,9 @@ export async function scanWorkbookSchedulesAsync(
             const dNum = Number(dayKey);
             const dateStr = validateCalendarDate(periodYear, periodMonth, dNum);
             if (!dateStr) continue;
-            const marks = Array.from(new Set(rawMarks.map((m) => normalizeTimeStr(m)).filter(Boolean) as string[]));
+            const marks = Array.from(
+              new Set(rawMarks.map((m) => normalizeTimeStr(m)).filter(Boolean) as string[])
+            );
             if (marks.length === 0) continue;
             addDay(grp, dateStr, marks, 'Marcado', null, `OCR desde "${sheetName}"`);
           }
@@ -3611,7 +3660,7 @@ export async function scanWorkbookSchedulesAsync(
 
   const groups: DetectedScheduleGroup[] = [];
   for (const grp of rawGroups.values()) {
-    if (grp.entryMap.size === 0) continue;
+    if (grp.entryMap.size === 0 && !(grp.sourceKind === 'image_ocr' && grp.previewImageUrl)) continue;
     const matchRes = rankRosterMatches(
       { link: grp.rawLink, dni: grp.rawDni, name: grp.rawLabel, altName: grp.altName },
       roster

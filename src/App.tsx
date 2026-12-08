@@ -11,6 +11,7 @@ import { ExcelExportModal } from './components/ExcelExportModal';
 import { BiometricOcrModal } from './components/BiometricOcrModal';
 import { LiquidationWizardModal } from './components/LiquidationWizardModal';
 import { ReviewModal } from './components/ReviewModal';
+import { WorkerSecurityModals } from './components/WorkerSecurityModals';
 import { InicioView } from './views/InicioView';
 import { SueldosView } from './views/SueldosView';
 import { PersonalView } from './views/PersonalView';
@@ -355,6 +356,7 @@ function Workspace() {
       />
       <CommandPalette />
       <GuidedTour />
+      <WorkerSecurityModals />
       <GlobalModals />
     </>
   );

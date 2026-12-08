@@ -346,3 +346,77 @@ export async function scanDocumentImage(
     await worker.terminate();
   }
 }
+
+export interface LocalBiometricOcrResult {
+  es_horario: boolean;
+  no_reloj: number | null;
+  nombre_reloj: string;
+  dias: Record<string, string[]>;
+  faltas_explicitas: number[];
+  dudas: { dia: number; motivo: string }[];
+}
+
+export async function scanBiometricStripLocal(
+  dataUrl: string,
+  options: {
+    onProgress?: (pct: number, status: string) => void;
+  } = {}
+): Promise<LocalBiometricOcrResult> {
+  const res = await scanDocumentImage(dataUrl, options);
+  const rawText = res.text || '';
+
+  const noMatch = /\b(?:no|id|cod(?:igo)?)\s*[:.]\s*(\d{1,8})\b/i.exec(rawText);
+  const nameMatch = /\b(?:name|nombre|trabajador)\s*[:.]\s*([^\n\r|]+)/i.exec(rawText);
+  const cleanName = nameMatch
+    ? nameMatch[1].replace(/\b(?:dept|area|cargo|dpto)\s*[:.].*$/i, '').trim()
+    : '';
+
+  const dias: Record<string, string[]> = {};
+  const faltas = new Set<number>();
+  const dudas: { dia: number; motivo: string }[] = [];
+
+  for (const row of res.rows) {
+    const dayNum = Number(row.day);
+    if (!Number.isInteger(dayNum) || dayNum < 1 || dayNum > 31) continue;
+    const marks = row.marks
+      .split(/\s+/)
+      .map((m) => normalizeTimeStr(m))
+      .filter((m): m is string => Boolean(m));
+    if (marks.length > 0) {
+      const k = String(dayNum);
+      dias[k] = dias[k] ? Array.from(new Set([...dias[k], ...marks])) : marks;
+      if (marks.length % 2 === 1) {
+        dudas.push({
+          dia: dayNum,
+          motivo: 'Marcación impar detectada en lectura local (verificar)',
+        });
+      }
+    }
+  }
+
+  // Scan explicit absence markers paired with day numbers (e.g. "Dia 5 FALTA" or "05 F")
+  for (const line of rawText.split('\n')) {
+    const absMatch =
+      /(?:d[ií]a\s*#?\s*|^\s*)([1-9]|[12]\d|3[01])\b[^\n]*\b(falta|inasistencia|ausente)\b/i.exec(
+        line
+      );
+    if (absMatch) {
+      const dNum = Number(absMatch[1]);
+      if (!dias[String(dNum)]) faltas.add(dNum);
+    }
+  }
+
+  const looksLikeNonSchedule =
+    Object.keys(dias).length === 0 &&
+    faltas.size === 0 &&
+    /total bruto calculado|resumen de observaciones|observaciones:/i.test(rawText);
+
+  return {
+    es_horario: !looksLikeNonSchedule,
+    no_reloj: noMatch ? Number(noMatch[1]) : null,
+    nombre_reloj: cleanName,
+    dias,
+    faltas_explicitas: Array.from(faltas).sort((a, b) => a - b),
+    dudas,
+  };
+}

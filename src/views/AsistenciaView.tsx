@@ -54,6 +54,7 @@ export function AsistenciaView({
     mutate,
     pid,
     company,
+    setCompany,
     selectedAttendancePayId,
     setSelectedAttendancePayId,
     confirm,
@@ -106,6 +107,11 @@ export function AsistenciaView({
         )
       );
   }, [db, pid, company]);
+
+  const totalLinksInPeriod = useMemo(
+    () => db.pays.filter((p) => p.periodo === pid && !p.eliminado).length,
+    [db.pays, pid]
+  );
 
   const activePayId =
     selectedAttendancePayId && links.some((l) => l.pay.id === selectedAttendancePayId)
@@ -365,7 +371,7 @@ export function AsistenciaView({
             </Button>
           )}
           <Button
-            disabled={!opened || links.length === 0}
+            disabled={!opened}
             onClick={() => setImportOpen(true)}
           >
             <Upload className="w-3.5 h-3.5" />
@@ -496,9 +502,35 @@ export function AsistenciaView({
           className="flex-1 min-h-0 flex flex-col gap-2.5 bg-[var(--surface)] border border-[var(--border)] rounded-[8px] p-3.5 overflow-auto"
         >
           {!period || links.length === 0 || monthIdx <= 0 ? (
-            <p className="text-[var(--muted)] py-10 text-center">
-              Aún no hay vínculos en este mes. Importa Excel o crea un vínculo en Sueldos.
-            </p>
+            <div className="py-10 text-center space-y-3">
+              {period && totalLinksInPeriod > 0 && company !== 'Todas' ? (
+                <>
+                  <p className="text-[var(--muted)]">
+                    No hay vínculos de <strong className="text-[var(--text)]">{company}</strong> en {period.mes} {period.anio}, pero hay{' '}
+                    <strong className="font-mono text-[var(--text)]">{totalLinksInPeriod}</strong> vínculo(s) en otras empresas.
+                  </p>
+                  <div className="flex items-center justify-center gap-2">
+                    <Button kind="primary" onClick={() => setCompany('Todas')}>
+                      Mostrar todas las empresas
+                    </Button>
+                  </div>
+                </>
+              ) : (
+                <>
+                  <p className="text-[var(--muted)]">
+                    Aún no hay vínculos en este mes. Importa Excel o crea un vínculo en Sueldos.
+                  </p>
+                  {opened && (
+                    <div className="flex items-center justify-center gap-2">
+                      <Button kind="primary" onClick={() => setImportOpen(true)}>
+                        <Upload className="w-3.5 h-3.5" />
+                        <span>Importar Excel / CSV</span>
+                      </Button>
+                    </div>
+                  )}
+                </>
+              )}
+            </div>
           ) : (
             <>
               <div className="grid grid-cols-7 gap-2 flex-1 min-h-[360px]">

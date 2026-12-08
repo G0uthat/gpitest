@@ -29,7 +29,7 @@ export function ExcelImportModal({
   open: boolean;
   onClose: () => void;
 }) {
-  const { db, mutate, pid, year, selectPeriod, toast, alertError, notify } = useApp();
+  const { db, mutate, pid, year, company, setCompany, selectPeriod, toast, alertError, notify } = useApp();
   const fileRef = useRef<HTMLInputElement>(null);
   const scanSeqRef = useRef(0);
 
@@ -41,7 +41,6 @@ export function ExcelImportModal({
   const [replaceExisting, setReplaceExisting] = useState<boolean>(true);
   const [targetYear, setTargetYear] = useState<string>(String(year));
   const [targetMonth, setTargetMonth] = useState<string>('Diciembre');
-  const [dateFormatPreference, setDateFormatPreference] = useState<'DMY' | 'MDY'>('DMY');
   const [fixSwappedNames, setFixSwappedNames] = useState<boolean>(true);
 
   const [scanning, setScanning] = useState<boolean>(false);
@@ -87,7 +86,6 @@ export function ExcelImportModal({
       setInspection(null);
       setTargetMode(periodOpen ? 'current' : 'new_month');
       setReplaceExisting(true);
-      setDateFormatPreference('DMY');
       setFixSwappedNames(true);
       setScanning(false);
       setScanProgress(null);
@@ -387,6 +385,7 @@ export function ExcelImportModal({
 
       const hasSchedulePreview = groups.length > 0 && Boolean(scanResult);
       let summary = '';
+      let shouldResetCompanyFilter = false;
       mutate((d) => {
         if (!targetPid) {
           targetPid = d.periods.reduce((max, p) => Math.max(max, p.id), 0) + 1;
@@ -405,7 +404,7 @@ export function ExcelImportModal({
           summary = importWorkbook(d, buffer, targetPid, {
             replaceExisting: existingCountInTarget > 0 && replaceExisting,
             ignorePeriodMismatch: targetMode !== 'template_period',
-            dateFormatPreference,
+            dateFormatPreference: 'DMY',
             fixSwappedNames,
             skipAutoAttendance: hasSchedulePreview,
           });
@@ -418,8 +417,21 @@ export function ExcelImportModal({
           })${attRes.skippedUnassignedGroups > 0 ? ` · ${attRes.skippedUnassignedGroups} sin asignar` : ''}`;
           summary = summary ? `${summary} · ${attSummary}` : attSummary;
         }
+
+        if (company !== 'Todas') {
+          const anyInPeriod = d.pays.some((p) => p.periodo === targetPid && !p.eliminado);
+          const matchingCompany = d.pays.some(
+            (p) => p.periodo === targetPid && !p.eliminado && p.empresa === company
+          );
+          if (anyInPeriod && !matchingCompany) {
+            shouldResetCompanyFilter = true;
+          }
+        }
       });
 
+      if (shouldResetCompanyFilter) {
+        setCompany('Todas');
+      }
       selectPeriod(chosenYear, targetPid);
       notify(summary || `Importado en ${chosenMonth} ${chosenYear}`);
       toast(
@@ -644,46 +656,19 @@ export function ExcelImportModal({
                 )}
               </div>
 
-              {inspection.kind === 'original' && (
-                <div className="p-3 bg-[var(--surface-subtle)] border border-[var(--border)] rounded-[8px] space-y-2 text-[12.5px]">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="text-[var(--muted)]">Fechas mixtas (ej. 9/1/2026):</span>
-                    <div className="flex items-center gap-3">
-                      <label className="flex items-center gap-1.5 cursor-pointer">
-                        <input
-                          type="radio"
-                          name="datePref"
-                          checked={dateFormatPreference === 'DMY'}
-                          onChange={() => setDateFormatPreference('DMY')}
-                          className="accent-[var(--primary)]"
-                        />
-                        <span>DD/MM/AAAA</span>
-                      </label>
-                      <label className="flex items-center gap-1.5 cursor-pointer">
-                        <input
-                          type="radio"
-                          name="datePref"
-                          checked={dateFormatPreference === 'MDY'}
-                          onChange={() => setDateFormatPreference('MDY')}
-                          className="accent-[var(--primary)]"
-                        />
-                        <span>MM/DD/AAAA</span>
-                      </label>
-                    </div>
-                  </div>
-                  {inspection.swappedNameRows.length > 0 && (
-                    <label className="flex items-center gap-2 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={fixSwappedNames}
-                        onChange={(e) => setFixSwappedNames(e.target.checked)}
-                        className="accent-[var(--primary)]"
-                      />
-                      <span>
-                        Corregir automáticamente {inspection.swappedNameRows.length} fila(s) con Apellidos/Nombres invertidos
-                      </span>
-                    </label>
-                  )}
+              {inspection.kind === 'original' && inspection.swappedNameRows.length > 0 && (
+                <div className="p-3 bg-[var(--surface-subtle)] border border-[var(--border)] rounded-[8px] text-[12.5px]">
+                  <label className="flex items-center gap-2 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={fixSwappedNames}
+                      onChange={(e) => setFixSwappedNames(e.target.checked)}
+                      className="accent-[var(--primary)]"
+                    />
+                    <span>
+                      Corregir automáticamente {inspection.swappedNameRows.length} fila(s) con Apellidos/Nombres invertidos
+                    </span>
+                  </label>
                 </div>
               )}
 

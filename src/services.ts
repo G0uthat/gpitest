@@ -11,6 +11,8 @@ import {
   type PaymentReceipt,
   type Period,
   type Person,
+  type PlanillaConfig,
+  type RhConfig,
 } from './types';
 import { calcular, dec, jornadaMin, moneyStr, normalizeTimeStr } from './motor';
 
@@ -135,6 +137,164 @@ export function copyPeriod(
   }
   addAudit(db, 'Copiar periodo', `${sourcePid} → ${targetPid}: ${count}`);
   return count;
+}
+
+export function periodYm(p: Period): string {
+  const mIdx = Math.max(1, MONTHS.indexOf(p.mes as (typeof MONTHS)[number]) + 1);
+  return `${p.anio}-${String(mIdx).padStart(2, '0')}`;
+}
+
+export function periodBounds(p: Period): { start: string; end: string } {
+  const mIdx = MONTHS.indexOf(p.mes as (typeof MONTHS)[number]) + 1;
+  if (mIdx <= 0) {
+    return { start: `${p.anio}-01-01`, end: `${p.anio}-12-31` };
+  }
+  const lastDay = new Date(p.anio, mIdx, 0).getDate();
+  const mm = String(mIdx).padStart(2, '0');
+  return {
+    start: `${p.anio}-${mm}-01`,
+    end: `${p.anio}-${mm}-${String(lastDay).padStart(2, '0')}`,
+  };
+}
+
+export function doesRhConfigMatchPeriod(rh: RhConfig | undefined, period: Period): boolean {
+  if (!rh || !rh.activo) return false;
+  if (rh.modo === 'permanente') return true;
+  if (rh.modo === 'mes') return rh.periodoUnico === period.id;
+  const bounds = periodBounds(period);
+  const startOk = !rh.desde || rh.desde <= bounds.end;
+  const endOk = !rh.hasta || rh.hasta >= bounds.start;
+  return startOk && endOk;
+}
+
+function upsertRegimePayLink(
+  db: AppDatabase,
+  period: Period,
+  personId: string,
+  regimen: 'Planilla' | 'RH',
+  cfg: { empresa: string; cargo: string; proyecto: string; sueldo: string },
+  updateExistingUnpaid: boolean
+): 'created' | 'updated' | 'unchanged' {
+  const normReg = regimen.toLowerCase();
+  const existing = db.pays.find(
+    (p) =>
+      p.periodo === period.id &&
+      !p.eliminado &&
+      p.persona === personId &&
+      p.regimen.trim().toLowerCase() === normReg
+  );
+  const cleanSueldo = cfg.sueldo !== '' ? moneyStr(cfg.sueldo) : '0.00';
+  const nextEmp = (cfg.empresa || '').trim() || existing?.empresa || 'GPI';
+  const nextCargo = (cfg.cargo || '').trim();
+  const nextProy = (cfg.proyecto || '').trim();
+  if (existing) {
+    if (updateExistingUnpaid && (existing.estado || '').toUpperCase() !== 'PAGADO') {
+      const changed =
+        existing.empresa !== nextEmp ||
+        existing.cargo !== nextCargo ||
+        existing.proyecto !== nextProy ||
+        existing.sueldo !== cleanSueldo;
+      if (changed) {
+        existing.empresa = nextEmp;
+        existing.cargo = nextCargo;
+        existing.proyecto = nextProy;
+        existing.sueldo = cleanSueldo;
+        existing.importe_validado = 0;
+        return 'updated';
+      }
+    }
+    return 'unchanged';
+  }
+  const id = uid();
+  db.pays.push({
+    id,
+    periodo: period.id,
+    persona: personId,
+    empresa: nextEmp,
+    regimen,
+    cargo: nextCargo,
+    proyecto: nextProy,
+    sueldo: cleanSueldo,
+    descuento: '0',
+    extra: '0',
+    monto: '',
+    estado: 'Pendiente',
+    datos: '{}',
+    regla: '',
+    eliminado: 0,
+    vinculo: id,
+    condicion: '',
+    estado_laboral: 'Activo',
+    importe_validado: 0,
+  });
+  return 'created';
+}
+
+export function syncRecurringRegimesToPeriod(db: AppDatabase, targetPid: number): number {
+  const period = getActivePeriod(db, targetPid);
+  const targetYm = periodYm(period);
+  let created = 0;
+
+  for (const prof of db.profiles) {
+    if (!db.people.some((per) => per.id === prof.persona)) continue;
+
+    if (prof.planillaFija?.activo) {
+      const fromOk = !prof.planillaFija.desdePeriodo || prof.planillaFija.desdePeriodo <= targetYm;
+      if (fromOk) {
+        if (upsertRegimePayLink(db, period, prof.persona, 'Planilla', prof.planillaFija, false) === 'created') {
+          created++;
+        }
+      }
+    }
+
+    if (doesRhConfigMatchPeriod(prof.rhConfig, period) && prof.rhConfig) {
+      if (upsertRegimePayLink(db, period, prof.persona, 'RH', prof.rhConfig, false) === 'created') {
+        created++;
+      }
+    }
+  }
+
+  if (created > 0) {
+    addAudit(db, 'Aplicar sueldos fijos', `${period.mes} ${period.anio}: ${created} vínculo(s)`);
+  }
+  return created;
+}
+
+export function applyWorkerRegimesToOpenPeriods(
+  db: AppDatabase,
+  personId: string,
+  regimen: 'Planilla' | 'RH',
+  targetPid?: number | null
+): { created: number; updated: number } {
+  const prof = db.profiles.find((f) => f.persona === personId);
+  if (!prof) return { created: 0, updated: 0 };
+
+  let created = 0;
+  let updated = 0;
+  const openPeriods = db.periods.filter((p) => !p.eliminado && !p.cerrado);
+
+  for (const period of openPeriods) {
+    if (regimen === 'Planilla') {
+      const cfg: PlanillaConfig | undefined = prof.planillaFija;
+      if (!cfg?.activo) continue;
+      const fromOk =
+        period.id === targetPid ||
+        !cfg.desdePeriodo ||
+        cfg.desdePeriodo <= periodYm(period);
+      if (!fromOk) continue;
+      const res = upsertRegimePayLink(db, period, personId, 'Planilla', cfg, true);
+      if (res === 'created') created++;
+      else if (res === 'updated') updated++;
+    } else {
+      const cfg: RhConfig | undefined = prof.rhConfig;
+      if (!doesRhConfigMatchPeriod(cfg, period) || !cfg) continue;
+      const res = upsertRegimePayLink(db, period, personId, 'RH', cfg, true);
+      if (res === 'created') created++;
+      else if (res === 'updated') updated++;
+    }
+  }
+
+  return { created, updated };
 }
 
 export function saveAttendance(

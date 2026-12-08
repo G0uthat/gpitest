@@ -41,10 +41,59 @@ export interface Person {
   nombres: string;
 }
 
+export interface PlanillaConfig {
+  activo: boolean;
+  empresa: string;
+  cargo: string;
+  proyecto: string;
+  sueldo: string;
+  desdePeriodo?: string; // YYYY-MM
+}
+
+export interface RhConfig {
+  activo: boolean;
+  empresa: string;
+  cargo: string;
+  proyecto: string;
+  sueldo: string;
+  modo: 'mes' | 'rango' | 'permanente';
+  desde?: string; // YYYY-MM-DD
+  hasta?: string; // YYYY-MM-DD
+  periodoUnico?: number;
+}
+
 export interface PersonProfile {
   persona: string;
   nacimiento: string;
   observaciones: string;
+  foto?: string;
+  planillaFija?: PlanillaConfig;
+  rhConfig?: RhConfig;
+}
+
+export type WorkerDocumentCategory = 'DNI' | 'CV' | 'Contrato' | 'Certificado' | 'Otro';
+
+export interface WorkerDocumentMeta {
+  id: string;
+  persona: string;
+  categoria: WorkerDocumentCategory;
+  nombre: string;
+  mimeType: string;
+  sizeBytes: number;
+  fechaSubida: string;
+  sha256: string;
+  almacen: 'pc_hidden' | 'indexeddb';
+}
+
+export interface WorkerSecurityLogEntry {
+  id: string;
+  fecha: string;
+  accion: string;
+  trabajador: string;
+  personaId?: string;
+  detalle: string;
+  hashPrev: string;
+  hash: string;
 }
 
 export interface BankDetails {
@@ -271,6 +320,8 @@ export interface AppDatabase {
   justifications: JustificationRecord[];
   adjustments: AdjustmentRecord[];
   documents: DocumentRecord[];
+  workerDocs?: WorkerDocumentMeta[];
+  workerSecurityLogs?: WorkerSecurityLogEntry[];
   events: OfficeEvent[];
   relations: CombinedRelation[];
   calculations: CalculationHistory[];

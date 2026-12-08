@@ -76,6 +76,8 @@ export function SueldosView({
     toast,
     alertError,
     notify,
+    requestWorkerAuth,
+    recordWorkerLog,
   } = useApp();
 
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
@@ -381,49 +383,65 @@ export function SueldosView({
       ) {
         throw new Error('Completa nombre, empresa, régimen y sueldo válido');
       }
-      mutate((d) => {
-        let person = d.people.find(
-          (p) =>
-            newForm.dni.trim() &&
-            p.dni === newForm.dni.trim() &&
-            p.apellidos.toLowerCase() === newForm.apellidos.trim().toLowerCase() &&
-            p.nombres.toLowerCase() === newForm.nombres.trim().toLowerCase()
-        );
-        if (!person) {
-          person = {
-            id: uid(),
-            dni: newForm.dni.trim(),
-            apellidos: newForm.apellidos.trim(),
-            nombres: newForm.nombres.trim(),
-          };
-          d.people.push(person);
+      const fullName = `${newForm.apellidos.trim()} ${newForm.nombres.trim()}`.trim();
+      const cleanSueldo = moneyStr(newForm.sueldo);
+
+      requestWorkerAuth(
+        `Crear vínculo ${newForm.empresa.trim()} (${newForm.regimen.trim()}) para ${fullName}`,
+        async () => {
+          let createdPersonId = '';
+          mutate((d) => {
+            let person = d.people.find(
+              (p) =>
+                newForm.dni.trim() &&
+                p.dni === newForm.dni.trim() &&
+                p.apellidos.toLowerCase() === newForm.apellidos.trim().toLowerCase() &&
+                p.nombres.toLowerCase() === newForm.nombres.trim().toLowerCase()
+            );
+            if (!person) {
+              person = {
+                id: uid(),
+                dni: newForm.dni.trim(),
+                apellidos: newForm.apellidos.trim(),
+                nombres: newForm.nombres.trim(),
+              };
+              d.people.push(person);
+            }
+            createdPersonId = person.id;
+            const id = uid();
+            d.pays.push({
+              id,
+              periodo: pid,
+              persona: person.id,
+              empresa: newForm.empresa.trim(),
+              regimen: newForm.regimen.trim(),
+              cargo: newForm.cargo.trim(),
+              proyecto: newForm.proyecto.trim(),
+              sueldo: cleanSueldo,
+              descuento: '0',
+              extra: '0',
+              monto: '',
+              estado: 'Pendiente',
+              datos: '{}',
+              regla: '',
+              eliminado: 0,
+              vinculo: id,
+              condicion: '',
+              estado_laboral: newForm.estado_laboral.trim() || 'Activo',
+              importe_validado: 0,
+            });
+            addAudit(d, 'Crear vínculo', id);
+          });
+          await recordWorkerLog({
+            accion: 'Crear vínculo salarial',
+            trabajador: fullName,
+            personaId: createdPersonId,
+            detalle: `${newForm.empresa.trim()} · ${newForm.regimen.trim()} · S/ ${cleanSueldo}`,
+          });
+          setNewModalOpen(false);
+          toast('Vínculo creado');
         }
-        const id = uid();
-        d.pays.push({
-          id,
-          periodo: pid,
-          persona: person.id,
-          empresa: newForm.empresa.trim(),
-          regimen: newForm.regimen.trim(),
-          cargo: newForm.cargo.trim(),
-          proyecto: newForm.proyecto.trim(),
-          sueldo: moneyStr(newForm.sueldo),
-          descuento: '0',
-          extra: '0',
-          monto: '',
-          estado: 'Pendiente',
-          datos: '{}',
-          regla: '',
-          eliminado: 0,
-          vinculo: id,
-          condicion: '',
-          estado_laboral: newForm.estado_laboral.trim() || 'Activo',
-          importe_validado: 0,
-        });
-        addAudit(d, 'Crear vínculo', id);
-      });
-      setNewModalOpen(false);
-      toast('Vínculo creado');
+      );
     } catch (err) {
       alertError('Nuevo vínculo', err);
     }
@@ -449,19 +467,34 @@ export function SueldosView({
       if (editForm.sueldo === '' || dec(editForm.sueldo) < 0) {
         throw new Error('Sueldo inválido');
       }
-      mutate((d) => {
-        const pay = getWritablePay(d, singleSelected.id);
-        pay.empresa = editForm.empresa.trim();
-        pay.regimen = editForm.regimen.trim();
-        pay.cargo = editForm.cargo.trim();
-        pay.proyecto = editForm.proyecto.trim();
-        pay.sueldo = moneyStr(editForm.sueldo);
-        pay.estado_laboral = editForm.estado_laboral.trim();
-        pay.importe_validado = 0;
-        addAudit(d, 'Editar vínculo', pay.id);
+      const targetPayId = singleSelected.id;
+      const targetPersonId = singleSelected.persona;
+      const fullName = singlePerson
+        ? `${singlePerson.apellidos} ${singlePerson.nombres}`.trim()
+        : 'Trabajador';
+      const cleanSueldo = moneyStr(editForm.sueldo);
+
+      requestWorkerAuth(`Editar vínculo de ${fullName}`, async () => {
+        mutate((d) => {
+          const pay = getWritablePay(d, targetPayId);
+          pay.empresa = editForm.empresa.trim();
+          pay.regimen = editForm.regimen.trim();
+          pay.cargo = editForm.cargo.trim();
+          pay.proyecto = editForm.proyecto.trim();
+          pay.sueldo = cleanSueldo;
+          pay.estado_laboral = editForm.estado_laboral.trim();
+          pay.importe_validado = 0;
+          addAudit(d, 'Editar vínculo', pay.id);
+        });
+        await recordWorkerLog({
+          accion: 'Editar vínculo salarial',
+          trabajador: fullName,
+          personaId: targetPersonId,
+          detalle: `${editForm.empresa.trim()} · ${editForm.regimen.trim()} · S/ ${cleanSueldo}`,
+        });
+        setEditModalOpen(false);
+        toast('Vínculo actualizado (importe por validar)');
       });
-      setEditModalOpen(false);
-      toast('Vínculo actualizado (importe por validar)');
     } catch (err) {
       alertError('Editar vínculo', err);
     }
@@ -478,24 +511,36 @@ export function SueldosView({
       }
     }
     if (quickValue === (singleSelected[quickField] || '')) return;
-    confirm({
-      title: 'Guardar cambio',
-      message: 'El importe quedará por validar, igual que al editar el vínculo. ¿Continuar?',
-      onConfirm: () => {
+    const targetPayId = singleSelected.id;
+    const targetPersonId = singleSelected.persona;
+    const fullName = singlePerson
+      ? `${singlePerson.apellidos} ${singlePerson.nombres}`.trim()
+      : 'Trabajador';
+    const nextVal = quickField === 'sueldo' ? moneyStr(quickValue) : quickValue;
+
+    requestWorkerAuth(
+      `Modificar ${quickField} de ${fullName} (importe pasará a Por revisar)`,
+      async () => {
         try {
           mutate((d) => {
-            const p = getWritablePay(d, singleSelected.id);
-            p[quickField] = quickField === 'sueldo' ? moneyStr(quickValue) : quickValue;
+            const p = getWritablePay(d, targetPayId);
+            p[quickField] = nextVal;
             p.importe_validado = 0;
             addAudit(d, 'Editar vínculo', p.id);
+          });
+          await recordWorkerLog({
+            accion: `Editar ${quickField} de trabajador`,
+            trabajador: fullName,
+            personaId: targetPersonId,
+            detalle: `Nuevo ${quickField}: ${nextVal || '—'}`,
           });
           toast('Cambio guardado');
           notify('Cambio guardado. Importe por validar.');
         } catch (err) {
           alertError('Edición rápida', err);
         }
-      },
-    });
+      }
+    );
   };
 
   const handleValidateHistorical = () => {
@@ -685,27 +730,36 @@ export function SueldosView({
 
   const handleTrash = () => {
     if (!enabled.Papelera) return;
-    confirm({
-      title: 'Papelera',
-      message: `¿Retirar ${selectedPayRows.length} elemento(s)? Podrás recuperarlos desde Papelera.`,
-      danger: true,
-      onConfirm: () => {
+    const targets = [...selectedPayRows];
+    requestWorkerAuth(
+      `Retirar ${targets.length} vínculo(s) salarial(es) a Papelera`,
+      async () => {
         try {
           const removed: { table: 'pagos'; id: string }[] = [];
           mutate((d) => {
-            for (const row of selectedPayRows) {
+            for (const row of targets) {
               deleteOrRestoreItem(d, 'pagos', row.id, false);
               removed.push({ table: 'pagos', id: row.id });
             }
           });
+          for (const row of targets) {
+            const per = db.people.find((x) => x.id === row.persona);
+            const fullName = per ? `${per.apellidos} ${per.nombres}`.trim() : row.persona;
+            await recordWorkerLog({
+              accion: 'Retirar vínculo salarial',
+              trabajador: fullName,
+              personaId: row.persona,
+              detalle: `${row.empresa} · ${row.regimen} · S/ ${row.sueldo || '0.00'}`,
+            });
+          }
           setRecentTrash(removed);
           setSelectedIds([]);
           toast('Enviado a Papelera');
         } catch (err) {
           alertError('No se pudo retirar', err);
         }
-      },
-    });
+      }
+    );
   };
 
   const handleUndoTrash = () => {

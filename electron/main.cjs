@@ -1,7 +1,91 @@
 const { app, BrowserWindow, ipcMain } = require('electron');
 const path = require('path');
+const fs = require('fs');
+const crypto = require('crypto');
+const { execFile } = require('child_process');
 
 let mainWindow = null;
+
+function getVaultBaseDir() {
+  return path.join(app.getPath('userData'), '.vault_gpi_ercon');
+}
+
+function hideFolderOnWindows(dirPath) {
+  if (process.platform !== 'win32') return;
+  try {
+    execFile('attrib', ['+h', '+s', dirPath], { windowsHide: true }, () => {});
+  } catch {
+    // Ignore attribute failures on restricted filesystems
+  }
+}
+
+function ensureVaultStructure() {
+  const vaultDir = getVaultBaseDir();
+  const docsDir = path.join(vaultDir, 'docs');
+  fs.mkdirSync(docsDir, { recursive: true });
+  hideFolderOnWindows(vaultDir);
+  hideFolderOnWindows(docsDir);
+  const keyPath = path.join(vaultDir, '.vault.key');
+  if (!fs.existsSync(keyPath)) {
+    const key = crypto.randomBytes(32);
+    fs.writeFileSync(keyPath, key, { mode: 0o600 });
+    hideFolderOnWindows(keyPath);
+  }
+  return { vaultDir, docsDir, keyPath };
+}
+
+function getVaultKey() {
+  const { keyPath } = ensureVaultStructure();
+  const raw = fs.readFileSync(keyPath);
+  if (raw.length !== 32) {
+    throw new Error('Clave de bóveda local dañada o alterada');
+  }
+  return raw;
+}
+
+function resolveVaultDocPath(docId) {
+  const safeId = String(docId || '').replace(/[^a-zA-Z0-9_-]/g, '');
+  if (!safeId || safeId.length < 4) {
+    throw new Error('Identificador de documento inválido');
+  }
+  const { docsDir } = ensureVaultStructure();
+  const base = path.resolve(docsDir);
+  const target = path.resolve(base, `${safeId}.gpienc`);
+  if (!target.startsWith(base + path.sep)) {
+    throw new Error('Acceso denegado fuera de la bóveda protegida');
+  }
+  return target;
+}
+
+function getVaultLogPath() {
+  const { vaultDir } = ensureVaultStructure();
+  const base = path.resolve(vaultDir);
+  const target = path.resolve(base, 'worker_security_audit.json');
+  if (!target.startsWith(base + path.sep)) {
+    throw new Error('Ruta de auditoría inválida');
+  }
+  return target;
+}
+
+function encryptBuffer(key, plainBuf) {
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+  const enc = Buffer.concat([cipher.update(plainBuf), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return Buffer.concat([iv, tag, enc]);
+}
+
+function decryptBuffer(key, payload) {
+  if (payload.length < 28) {
+    throw new Error('Archivo cifrado incompleto o alterado');
+  }
+  const iv = payload.subarray(0, 12);
+  const tag = payload.subarray(12, 28);
+  const ciphertext = payload.subarray(28);
+  const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
+  decipher.setAuthTag(tag);
+  return Buffer.concat([decipher.update(ciphertext), decipher.final()]);
+}
 
 function createWindow() {
   mainWindow = new BrowserWindow({
@@ -68,6 +152,100 @@ ipcMain.on('window:close', () => {
 
 ipcMain.handle('window:isMaximized', () => {
   return mainWindow && !mainWindow.isDestroyed() ? mainWindow.isMaximized() : false;
+});
+
+ipcMain.handle('vault:saveFile', async (_event, payload) => {
+  const { docId, base64Data } = payload || {};
+  const target = resolveVaultDocPath(docId);
+  const plainBuf = Buffer.from(String(base64Data || ''), 'base64');
+  if (plainBuf.length === 0) {
+    throw new Error('El archivo está vacío');
+  }
+  const sha256 = crypto.createHash('sha256').update(plainBuf).digest('hex');
+  const key = getVaultKey();
+  const encrypted = encryptBuffer(key, plainBuf);
+  try {
+    if (fs.existsSync(target)) fs.chmodSync(target, 0o600);
+  } catch {}
+  fs.writeFileSync(target, encrypted);
+  try {
+    fs.chmodSync(target, 0o444);
+  } catch {}
+  hideFolderOnWindows(target);
+  return { ok: true, sha256, almacen: 'pc_hidden' };
+});
+
+ipcMain.handle('vault:readFile', async (_event, docId) => {
+  const target = resolveVaultDocPath(docId);
+  if (!fs.existsSync(target)) {
+    throw new Error('Documento no encontrado en la bóveda oculta del equipo');
+  }
+  const encrypted = fs.readFileSync(target);
+  const key = getVaultKey();
+  const plain = decryptBuffer(key, encrypted);
+  const sha256 = crypto.createHash('sha256').update(plain).digest('hex');
+  return {
+    base64Data: plain.toString('base64'),
+    sha256,
+  };
+});
+
+ipcMain.handle('vault:deleteFile', async (_event, docId) => {
+  const target = resolveVaultDocPath(docId);
+  if (fs.existsSync(target)) {
+    try {
+      fs.chmodSync(target, 0o600);
+    } catch {}
+    fs.unlinkSync(target);
+  }
+  return { ok: true };
+});
+
+ipcMain.handle('vault:readLogs', async () => {
+  const logPath = getVaultLogPath();
+  if (!fs.existsSync(logPath)) return [];
+  try {
+    const encrypted = fs.readFileSync(logPath);
+    const key = getVaultKey();
+    const plain = decryptBuffer(key, encrypted);
+    const parsed = JSON.parse(plain.toString('utf8'));
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+});
+
+ipcMain.handle('vault:appendLog', async (_event, entry) => {
+  const logPath = getVaultLogPath();
+  let list = [];
+  if (fs.existsSync(logPath)) {
+    try {
+      const encrypted = fs.readFileSync(logPath);
+      const key = getVaultKey();
+      const plain = decryptBuffer(key, encrypted);
+      const parsed = JSON.parse(plain.toString('utf8'));
+      if (Array.isArray(parsed)) list = parsed;
+    } catch {
+      list = [];
+    }
+  }
+  const next = [entry, ...list].slice(0, 2000);
+  const key = getVaultKey();
+  const encrypted = encryptBuffer(key, Buffer.from(JSON.stringify(next), 'utf8'));
+  try {
+    if (fs.existsSync(logPath)) fs.chmodSync(logPath, 0o600);
+  } catch {}
+  fs.writeFileSync(logPath, encrypted);
+  try {
+    fs.chmodSync(logPath, 0o444);
+  } catch {}
+  hideFolderOnWindows(logPath);
+  return { ok: true, count: next.length };
+});
+
+ipcMain.handle('ocr:attendance', async () => {
+  // Desktop build uses on-device local OCR cleanly when no HTTP server is running
+  return { unavailable: true };
 });
 
 ipcMain.handle('holidays:fetch', async (_event, yearsInput) => {
@@ -181,6 +359,7 @@ ipcMain.handle('holidays:fetch', async (_event, yearsInput) => {
 });
 
 app.whenReady().then(() => {
+  ensureVaultStructure();
   createWindow();
 
   app.on('activate', () => {
