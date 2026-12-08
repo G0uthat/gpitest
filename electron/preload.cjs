@@ -14,6 +14,8 @@ contextBridge.exposeInMainWorld('electronWindow', {
     deleteFile: (docId) => ipcRenderer.invoke('vault:deleteFile', docId),
     readLogs: () => ipcRenderer.invoke('vault:readLogs'),
     appendLog: (entry) => ipcRenderer.invoke('vault:appendLog', entry),
+    readTxtLedger: () => ipcRenderer.invoke('vault:readTxtLedger'),
+    appendTxtEntry: (line) => ipcRenderer.invoke('vault:appendTxtEntry', line),
   },
   onMaximizedChange: (cb) => {
     const handler = (_event, maximized) => {

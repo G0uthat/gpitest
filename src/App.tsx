@@ -14,6 +14,8 @@ import { ReviewModal } from './components/ReviewModal';
 import { WorkerSecurityModals } from './components/WorkerSecurityModals';
 import { InicioView } from './views/InicioView';
 import { SueldosView } from './views/SueldosView';
+import { HistorialView } from './views/HistorialView';
+import { ReportesView } from './views/ReportesView';
 import { PersonalView } from './views/PersonalView';
 import { AsistenciaView } from './views/AsistenciaView';
 import { CalendarioView } from './views/CalendarioView';
@@ -49,6 +51,7 @@ function Workspace() {
     relation?: { origen: string; total_acordado: string } | null;
   } | null>(null);
   const [externalPersonId, setExternalPersonId] = useState<string | null>(null);
+  const [externalPersonTab, setExternalPersonTab] = useState<'datos' | 'sueldos' | 'documentos' | 'asistencia' | 'vinculos' | null>(null);
   const [externalDocId, setExternalDocId] = useState<string | null>(null);
   const [externalAttTarget, setExternalAttTarget] = useState<{
     payId: string;
@@ -266,17 +269,32 @@ function Workspace() {
           />
         )}
 
-        {(module === 'Sueldos' || module === 'Historial' || module === 'Reportes') && (
+        {module === 'Sueldos' && (
           <SueldosView
-            mode={module}
+            mode="Sueldos"
             onOpenImport={() => setImportOpen(true)}
             onOpenExport={() => setExportOpen(true)}
             onCalculate={(payId, relation) => setCalcTarget({ payId, relation })}
             onOpenPersonProfile={(personId) => {
               setExternalPersonId(personId);
+              setExternalPersonTab('datos');
               setModule('Personal');
             }}
           />
+        )}
+
+        {module === 'Historial' && (
+          <HistorialView
+            onOpenPersonProfile={(personId) => {
+              setExternalPersonId(personId);
+              setExternalPersonTab('datos');
+              setModule('Personal');
+            }}
+          />
+        )}
+
+        {module === 'Reportes' && (
+          <ReportesView onOpenExport={() => setExportOpen(true)} />
         )}
 
         {module === 'Personal' && (
@@ -291,7 +309,11 @@ function Workspace() {
               setModule('Asistencia');
             }}
             externalPersonId={externalPersonId}
-            onClearExternalPerson={() => setExternalPersonId(null)}
+            externalPersonTab={externalPersonTab}
+            onClearExternalPerson={() => {
+              setExternalPersonId(null);
+              setExternalPersonTab(null);
+            }}
           />
         )}
 
@@ -313,9 +335,10 @@ function Workspace() {
           <DocumentosView
             externalDocId={externalDocId}
             onClearExternalDoc={() => setExternalDocId(null)}
-            onOpenOcr={() => {
-              setOcrTargetPayId(undefined);
-              setOcrOpen(true);
+            onOpenPersonDocs={(personId) => {
+              setExternalPersonId(personId);
+              setExternalPersonTab('documentos');
+              setModule('Personal');
             }}
           />
         )}

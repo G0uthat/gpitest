@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { CheckCheck, Copy, Download, FileScan, Plus, Trash2, Upload } from 'lucide-react';
+import { Check, CheckCheck, Cloud, CloudOff, Copy, Download, FileScan, FileSpreadsheet, Plus, RefreshCw, Trash2, Upload } from 'lucide-react';
 import type { AttendanceRecord, AttendanceStatus } from '../types';
 import { MONTHS } from '../types';
 import { useApp } from '../store';
@@ -14,7 +14,12 @@ import {
   extractTimeMarks,
   jornadaMin,
 } from '../motor';
-import { exportTablePdf, exportTableXlsx } from '../excel';
+import { exportDriveQrAttendanceTemplate, exportTablePdf, exportTableXlsx } from '../excel';
+import {
+  applyCloudRowsToDatabase,
+  fetchCloudAttendanceFeed,
+  getCloudAttendanceConnectionState,
+} from '../integrations/cloudAttendanceBridge';
 import { Button, Modal, StatusBadge } from '../components/UI';
 import { AttendanceImportModal } from '../components/AttendanceImportModal';
 
@@ -61,6 +66,7 @@ export function AsistenciaView({
     toast,
     alertError,
     notify,
+    recordWorkerLog,
   } = useApp();
 
   const [subTab, setSubTab] = useState<'calendar' | 'list'>('calendar');
@@ -85,6 +91,9 @@ export function AsistenciaView({
   const [batchScope, setBatchScope] = useState<'worker' | 'all'>('worker');
   const [batchSelected, setBatchSelected] = useState<string[]>([]);
   const [importOpen, setImportOpen] = useState(false);
+  const [driveSyncing, setDriveSyncing] = useState(false);
+
+  const cloudState = useMemo(() => getCloudAttendanceConnectionState(), []);
 
   const period = db.periods.find((p) => p.id === pid && !p.eliminado) || null;
   const opened = Boolean(period && !period.cerrado);
@@ -235,12 +244,12 @@ export function AsistenciaView({
     }
   }, [formStatus, formMarks, formBreak, formOvernight, formManual]);
 
-  const handleSaveForm = (e: React.FormEvent) => {
-    e.preventDefault();
+  const saveFormWithApprove = (forceApprove?: boolean) => {
     try {
       if (editingAtt && formDate !== editingAtt.fecha) {
         throw new Error('Para cambiar fecha, retira y crea un registro nuevo');
       }
+      const nextApproved = forceApprove !== undefined ? forceApprove : formApproved;
       const parsedMarks = extractTimeMarks(formMarks);
       const manualVal =
         formStatus === 'Marcado' && parsedMarks.length > 0
@@ -256,7 +265,7 @@ export function AsistenciaView({
           breakMin: Number(formBreak || 0),
           expected: formExpected === '' ? null : Number(formExpected),
           status: formStatus,
-          approved: formApproved,
+          approved: nextApproved,
           overnight: formOvernight,
           manual: manualVal,
           note: formNote,
@@ -264,10 +273,99 @@ export function AsistenciaView({
           replace: Boolean(editingAtt),
         });
       });
+      const payRow = db.pays.find((p) => p.id === formPayId);
+      const person = payRow ? db.people.find((t) => t.id === payRow.persona) : undefined;
+      const workerName = person ? `${person.apellidos} ${person.nombres}` : formPayId;
+      void recordWorkerLog({
+        accion: nextApproved ? 'Jornada guardada y aprobada' : 'Jornada editada',
+        trabajador: workerName,
+        categoria: 'asistencia',
+        empresa: payRow?.empresa || '',
+        detalle: `Fecha ${formDate} · Estado: ${formStatus} · Marcas: ${parsedMarks.join(' ') || (manualVal !== null ? `${manualVal} min` : 'sin marcas')}`,
+      });
       setFormOpen(false);
-      toast('Jornada guardada');
+      toast(nextApproved ? 'Jornada aprobada y guardada' : 'Jornada guardada');
     } catch (err) {
       alertError('Asistencia', err);
+    }
+  };
+
+  const handleSaveForm = (e: React.FormEvent) => {
+    e.preventDefault();
+    saveFormWithApprove();
+  };
+
+  const handleQuickApprove = (att: AttendanceRecord, workerName: string) => {
+    if (!opened) {
+      alertError('Aprobar jornada', 'El periodo seleccionado está cerrado.');
+      return;
+    }
+    const payRow = db.pays.find((p) => p.id === att.pago);
+    if (payRow && (payRow.estado || '').toUpperCase() === 'PAGADO') {
+      alertError('Aprobar jornada', 'Pago confirmado: reabrir el pago antes de aprobar jornadas.');
+      return;
+    }
+    if (att.esperados === null || att.minutos === null || att.estado === 'Pendiente') {
+      toast('Completa o revisa las marcaciones antes de aprobar esta jornada.');
+      openAttendanceForm(att.pago, att);
+      return;
+    }
+    try {
+      mutate((d) => {
+        approveAttendanceBatch(d, [att.id]);
+      });
+      void recordWorkerLog({
+        accion: 'Jornada aprobada en lista',
+        trabajador: workerName || att.pago,
+        categoria: 'asistencia',
+        empresa: payRow?.empresa || '',
+        detalle: `Fecha ${att.fecha} · Efectivos: ${durationLabel(att.minutos)} · Esperados: ${durationLabel(att.esperados)}`,
+      });
+      toast(`Jornada del ${att.fecha} aprobada.`);
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Revisa la jornada antes de aprobar.');
+      openAttendanceForm(att.pago, att);
+    }
+  };
+
+  const handleSyncDriveQr = async () => {
+    if (!opened || !period) {
+      alertError('Google Drive / QR', 'Selecciona un periodo abierto.');
+      return;
+    }
+    if (!cloudState.connected) {
+      notify(
+        'Google Drive / QR (opcional): aún no hay enlace conectado en el código; descarga la "Plantilla Drive / QR" si deseas usarla.'
+      );
+      toast('Google Drive / QR opcional sin configurar aún', 'warning');
+      return;
+    }
+    setDriveSyncing(true);
+    try {
+      const feed = await fetchCloudAttendanceFeed();
+      if (!feed.connected) {
+        toast('Sin enlace de Drive configurado.');
+        return;
+      }
+      let summary = { saved: 0, unmatched: 0, outOfPeriod: 0 };
+      mutate((d) => {
+        summary = applyCloudRowsToDatabase(d, period.id, feed.rows);
+      });
+      void recordWorkerLog({
+        accion: 'Sincronización Drive / QR',
+        trabajador: `${summary.saved} jornada(s)`,
+        categoria: 'asistencia',
+        detalle: `${feed.sourceLabel} · Guardadas: ${summary.saved}, sin coincidencia: ${summary.unmatched}, fuera de periodo: ${summary.outOfPeriod}`,
+      });
+      toast(
+        `Drive / QR: ${summary.saved} jornada(s) importada(s)${
+          summary.unmatched > 0 ? ` · ${summary.unmatched} sin vínculo` : ''
+        }`
+      );
+    } catch (err) {
+      alertError('Sincronizar Google Drive / QR', err);
+    } finally {
+      setDriveSyncing(false);
     }
   };
 
@@ -496,6 +594,51 @@ export function AsistenciaView({
         )}
       </div>
 
+      {/* Optional Google Drive / Sheets / QR feed indicator + canonical template */}
+      <div className="flex flex-wrap items-center justify-between gap-2 bg-[var(--surface-subtle)] border border-[var(--border)] rounded-[8px] px-3 py-1.5 text-[12px]">
+        <div className="flex items-center gap-2 min-w-0">
+          {cloudState.connected ? (
+            <Cloud className="w-3.5 h-3.5 text-[var(--success)] shrink-0" />
+          ) : (
+            <CloudOff className="w-3.5 h-3.5 text-[var(--muted)] shrink-0" />
+          )}
+          <span className={cloudState.connected ? 'font-medium text-[var(--success)]' : 'font-medium text-[var(--text)]'}>
+            {cloudState.label}
+          </span>
+          <span className="hidden md:inline text-[var(--muted)] truncate">
+            · {cloudState.detail}
+          </span>
+        </div>
+        <div className="flex items-center gap-1.5 shrink-0">
+          <Button
+            size="sm"
+            disabled={!period}
+            onClick={() => {
+              if (!period) return;
+              try {
+                exportDriveQrAttendanceTemplate(db, period.id);
+                toast('Plantilla Drive / QR descargada (hoja "Marcaciones_QR")');
+              } catch (err) {
+                alertError('Plantilla Drive / QR', err);
+              }
+            }}
+            title="Descarga la plantilla estándar de asistencias para Google Drive / Google Sheets / QR"
+          >
+            <FileSpreadsheet className="w-3.5 h-3.5" />
+            <span>Plantilla Drive / QR</span>
+          </Button>
+          <Button
+            size="sm"
+            disabled={!opened || driveSyncing}
+            onClick={() => void handleSyncDriveQr()}
+            title="Lee marcaciones desde la hoja conectada en Drive / Apps Script"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${driveSyncing ? 'animate-spin' : ''}`} />
+            <span>{cloudState.connected ? 'Sincronizar Drive' : 'Probar Drive'}</span>
+          </Button>
+        </div>
+      </div>
+
       {subTab === 'calendar' ? (
         <div
           data-tour="asistencia-grid"
@@ -700,10 +843,26 @@ export function AsistenciaView({
                     <td className="px-3 py-2 font-mono tabular-nums">{durationLabel(a.esperados)}</td>
                     <td className="px-3 py-2">{a.estado}</td>
                     <td className="px-3 py-2">
-                      <StatusBadge
-                        text={a.aprobado ? 'Aprobado' : 'Pendiente'}
-                        tone={a.aprobado ? 'success' : 'warning'}
-                      />
+                      <div className="flex items-center gap-1.5 whitespace-nowrap">
+                        <StatusBadge
+                          text={a.aprobado ? 'Aprobado' : 'Pendiente'}
+                          tone={a.aprobado ? 'success' : 'warning'}
+                        />
+                        {!a.aprobado && opened && (
+                          <Button
+                            size="sm"
+                            kind="primary"
+                            onClick={(ev) => {
+                              ev.stopPropagation();
+                              handleQuickApprove(a, name);
+                            }}
+                            title="Aprobar esta jornada inmediatamente"
+                          >
+                            <Check className="w-3 h-3" />
+                            <span>Aprobar</span>
+                          </Button>
+                        )}
+                      </div>
                     </td>
                     <td className="px-3 py-2 text-[var(--muted)]">{a.nota}</td>
                   </tr>
@@ -754,9 +913,15 @@ export function AsistenciaView({
                 </Button>
               )}
             </div>
-            <Button kind="primary" onClick={handleSaveForm}>
-              Guardar jornada
-            </Button>
+            <div className="flex items-center gap-2">
+              <Button onClick={() => saveFormWithApprove()}>Guardar</Button>
+              {opened && (!editingAtt || !editingAtt.aprobado) && (
+                <Button kind="primary" onClick={() => saveFormWithApprove(true)}>
+                  <Check className="w-3.5 h-3.5" />
+                  <span>Aprobar y guardar</span>
+                </Button>
+              )}
+            </div>
           </>
         }
       >

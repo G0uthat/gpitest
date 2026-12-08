@@ -243,6 +243,60 @@ ipcMain.handle('vault:appendLog', async (_event, entry) => {
   return { ok: true, count: next.length };
 });
 
+function getVaultTxtLedgerPath() {
+  const { vaultDir } = ensureVaultStructure();
+  const base = path.resolve(vaultDir);
+  const target = path.resolve(base, 'bitacora_cambios_gpi.gpitxt');
+  if (!target.startsWith(base + path.sep)) {
+    throw new Error('Ruta de bitácora TXT inválida');
+  }
+  return target;
+}
+
+ipcMain.handle('vault:readTxtLedger', async () => {
+  const txtPath = getVaultTxtLedgerPath();
+  if (!fs.existsSync(txtPath)) return '';
+  try {
+    const encrypted = fs.readFileSync(txtPath);
+    const key = getVaultKey();
+    const plain = decryptBuffer(key, encrypted);
+    return plain.toString('utf8');
+  } catch {
+    return '';
+  }
+});
+
+ipcMain.handle('vault:appendTxtEntry', async (_event, line) => {
+  const txtPath = getVaultTxtLedgerPath();
+  let current = '';
+  if (fs.existsSync(txtPath)) {
+    try {
+      const encrypted = fs.readFileSync(txtPath);
+      const key = getVaultKey();
+      current = decryptBuffer(key, encrypted).toString('utf8');
+    } catch {
+      current = '';
+    }
+  }
+  const cleanLine = String(line || '').replace(/[\r\n]+/g, ' ').trim();
+  if (!cleanLine) return { ok: false };
+  const header = '# GPI-ERCON-GPS APP-ONLY BITACORA (NO EDITABLE EXTERNAMENTE)\n';
+  const body = current.startsWith('# GPI-ERCON-GPS') ? current : `${header}${current}`;
+  const lines = body.split('\n').filter(Boolean);
+  const nextText = [lines[0], cleanLine, ...lines.slice(1, 2500)].join('\n') + '\n';
+  const key = getVaultKey();
+  const encrypted = encryptBuffer(key, Buffer.from(nextText, 'utf8'));
+  try {
+    if (fs.existsSync(txtPath)) fs.chmodSync(txtPath, 0o600);
+  } catch {}
+  fs.writeFileSync(txtPath, encrypted);
+  try {
+    fs.chmodSync(txtPath, 0o444);
+  } catch {}
+  hideFolderOnWindows(txtPath);
+  return { ok: true };
+});
+
 ipcMain.handle('ocr:attendance', async () => {
   // Desktop build uses on-device local OCR cleanly when no HTTP server is running
   return { unavailable: true };

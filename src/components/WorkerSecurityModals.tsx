@@ -51,16 +51,19 @@ export function WorkerAuthGateModal() {
 
   const [password, setPassword] = useState('');
   const [confirmPw, setConfirmPw] = useState('');
+  const [reasonText, setReasonText] = useState('');
   const [showPw, setShowPw] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
   const [busy, setBusy] = useState(false);
 
   const hasPassword = Boolean(db.settings.passwordHash);
+  const requireReason = Boolean(authPrompt?.options?.requireReason);
 
   useEffect(() => {
     if (authPrompt) {
       setPassword('');
       setConfirmPw('');
+      setReasonText('');
       setShowPw(false);
       setErrorMsg('');
       setBusy(false);
@@ -73,6 +76,12 @@ export function WorkerAuthGateModal() {
     e.preventDefault();
     if (busy) return;
     setErrorMsg('');
+
+    const cleanReason = reasonText.trim();
+    if (requireReason && cleanReason.length < 3) {
+      setErrorMsg('Indica el motivo (¿por qué?) de esta acción (mín. 3 caracteres).');
+      return;
+    }
 
     if (!hasPassword) {
       if (password.length < 4) {
@@ -94,12 +103,13 @@ export function WorkerAuthGateModal() {
         await recordWorkerLog({
           accion: 'Contraseña configurada',
           trabajador: 'Sistema',
+          categoria: 'seguridad',
           detalle: `Clave maestra creada al autorizar: ${authPrompt.actionLabel}`,
         });
         const callback = authPrompt.onAuthorized;
         closeAuthPrompt();
         toast('Contraseña de seguridad activada');
-        await callback();
+        await callback(cleanReason || undefined);
       } catch (err) {
         setErrorMsg(err instanceof Error ? err.message : String(err));
       } finally {
@@ -121,13 +131,15 @@ export function WorkerAuthGateModal() {
         await recordWorkerLog({
           accion: 'Clave incorrecta en operación protegida',
           trabajador: 'Sistema',
-          detalle: authPrompt.actionLabel,
+          categoria: 'seguridad',
+          motivo: cleanReason || undefined,
+          detalle: `Intento fallido al solicitar: ${authPrompt.actionLabel}`,
         });
         return;
       }
       const callback = authPrompt.onAuthorized;
       closeAuthPrompt();
-      await callback();
+      await callback(cleanReason || undefined);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : String(err));
     } finally {
@@ -165,6 +177,28 @@ export function WorkerAuthGateModal() {
             : 'Aún no hay una contraseña configurada. Crea una clave para proteger altas, bajas, sueldos y documentos.'}
         </p>
 
+        {requireReason && (
+          <div>
+            <label className="block text-[12px] text-[var(--muted)] mb-1">
+              {authPrompt.options?.reasonLabel || '¿Por qué realizas esta acción? (Motivo obligatorio) *'}
+            </label>
+            <textarea
+              rows={2}
+              autoFocus
+              value={reasonText}
+              onChange={(e) => {
+                setReasonText(e.target.value);
+                setErrorMsg('');
+              }}
+              placeholder={
+                authPrompt.options?.reasonPlaceholder ||
+                'Ej. Fin de contrato, cambio de empresa o corrección de régimen...'
+              }
+              className="w-full bg-[var(--bg)] border border-[var(--border)] focus:border-[var(--primary)] rounded-[6px] px-3 py-1.5 outline-none resize-none"
+            />
+          </div>
+        )}
+
         <div>
           <label className="block text-[12px] text-[var(--muted)] mb-1">
             {hasPassword ? 'Contraseña' : 'Nueva contraseña (mín. 4 caracteres)'}
@@ -172,7 +206,7 @@ export function WorkerAuthGateModal() {
           <div className="relative">
             <input
               type={showPw ? 'text' : 'password'}
-              autoFocus
+              autoFocus={!requireReason}
               value={password}
               onChange={(e) => {
                 setPassword(e.target.value);
@@ -295,7 +329,7 @@ export function SecretWorkerAuditModal() {
     return logs.filter((entry) => {
       if (actionFilter !== 'Todas' && entry.accion !== actionFilter) return false;
       if (!q) return true;
-      return `${entry.fecha} ${entry.accion} ${entry.trabajador} ${entry.detalle}`
+      return `${entry.fecha} ${entry.categoria || ''} ${entry.accion} ${entry.trabajador} ${entry.motivo || ''} ${entry.detalle}`
         .toLowerCase()
         .includes(q);
     });
@@ -400,31 +434,49 @@ export function SecretWorkerAuditModal() {
               <thead className="sticky top-0 bg-[var(--surface-subtle)] border-b border-[var(--border)] text-[var(--muted)]">
                 <tr>
                   <th className="px-3 py-2 font-medium whitespace-nowrap">Fecha</th>
+                  <th className="px-3 py-2 font-medium whitespace-nowrap">Hora</th>
                   <th className="px-3 py-2 font-medium whitespace-nowrap">Acción</th>
                   <th className="px-3 py-2 font-medium whitespace-nowrap">Trabajador</th>
-                  <th className="px-3 py-2 font-medium">Detalle</th>
+                  <th className="px-3 py-2 font-medium">Detalle específico / Motivo</th>
                   <th className="px-3 py-2 font-medium whitespace-nowrap">Firma</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[var(--border)]">
-                {filtered.map((entry) => (
-                  <tr key={entry.id} className="hover:bg-[var(--hover)]">
-                    <td className="px-3 py-2 font-mono tabular-nums whitespace-nowrap text-[11.5px] text-[var(--muted)]">
-                      {entry.fecha}
-                    </td>
-                    <td className="px-3 py-2 font-medium whitespace-nowrap">
-                      {entry.accion}
-                    </td>
-                    <td className="px-3 py-2 whitespace-nowrap">{entry.trabajador}</td>
-                    <td className="px-3 py-2 text-[var(--muted)]">{entry.detalle}</td>
-                    <td
-                      className="px-3 py-2 font-mono text-[11px] text-[var(--muted)] whitespace-nowrap"
-                      title={`Prev: ${entry.hashPrev}\nHash: ${entry.hash}`}
+                {filtered.map((entry) => {
+                  const [datePart, timePart] = String(entry.fecha || '').split(' ');
+                  const isError = /incorrecta|bloqueada/i.test(entry.accion);
+                  return (
+                    <tr
+                      key={entry.id}
+                      className={isError ? 'bg-[var(--danger-bg)]/45 hover:bg-[var(--danger-bg)]/70' : 'hover:bg-[var(--hover)]'}
                     >
-                      {entry.hash.slice(0, 12)}
-                    </td>
-                  </tr>
-                ))}
+                      <td className="px-3 py-2 font-mono tabular-nums whitespace-nowrap text-[11.5px] text-[var(--muted)]">
+                        {datePart || entry.fecha}
+                      </td>
+                      <td className="px-3 py-2 font-mono tabular-nums whitespace-nowrap text-[11.5px] text-[var(--muted)]">
+                        {timePart || '—'}
+                      </td>
+                      <td className={`px-3 py-2 font-medium whitespace-nowrap ${isError ? 'text-[var(--danger)]' : ''}`}>
+                        {entry.accion}
+                      </td>
+                      <td className="px-3 py-2 whitespace-nowrap">{entry.trabajador}</td>
+                      <td className="px-3 py-2 text-[var(--muted)]">
+                        {entry.motivo && (
+                          <div className="text-[var(--text)] font-medium text-[12px]">
+                            Por qué: {entry.motivo}
+                          </div>
+                        )}
+                        <div>{entry.detalle}</div>
+                      </td>
+                      <td
+                        className="px-3 py-2 font-mono text-[11px] text-[var(--muted)] whitespace-nowrap"
+                        title={`Prev: ${entry.hashPrev}\nHash: ${entry.hash}`}
+                      >
+                        {entry.hash.slice(0, 12)}
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           )}

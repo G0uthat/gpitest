@@ -1,10 +1,11 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Camera,
+  Check,
   Download,
   Edit3,
   Eye,
-  FileText,
+  FileScan,
   FolderOpen,
   LayoutGrid,
   List,
@@ -18,6 +19,7 @@ import {
 } from 'lucide-react';
 import {
   MONTHS,
+  type AttendanceRecord,
   type PayLink,
   type WorkerDocumentCategory,
   type WorkerDocumentMeta,
@@ -26,6 +28,7 @@ import { useApp } from '../store';
 import {
   addAudit,
   applyWorkerRegimesToOpenPeriods,
+  approveAttendanceBatch,
   checkDateInPeriod,
   deleteOrRestoreItem,
   deletePerson,
@@ -33,7 +36,7 @@ import {
   periodYm,
   uid,
 } from '../services';
-import { dec, formatMoney, moneyStr } from '../motor';
+import { dec, durationLabel, formatMoney, moneyStr } from '../motor';
 import { exportTemplateV3 } from '../excel';
 import {
   deleteProtectedFile,
@@ -128,17 +131,28 @@ async function resizeWorkerPhotoToJpeg(file: File): Promise<string> {
   });
 }
 
+function readFileAsDataUrl(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onerror = () => reject(new Error('No se pudo leer el archivo'));
+    reader.readAsDataURL(file);
+  });
+}
+
 export function PersonalView({
   onOpenImport,
   onOpenDocument,
   onEditAttendance,
   externalPersonId,
+  externalPersonTab,
   onClearExternalPerson,
 }: {
   onOpenImport: () => void;
   onOpenDocument: (docId: string) => void;
   onEditAttendance: (payId: string, attId?: string) => void;
   externalPersonId: string | null;
+  externalPersonTab?: 'datos' | 'sueldos' | 'documentos' | 'asistencia' | 'vinculos' | null;
   onClearExternalPerson: () => void;
 }) {
   const {
@@ -160,6 +174,8 @@ export function PersonalView({
 
   const photoInputRef = useRef<HTMLInputElement>(null);
   const docInputRef = useRef<HTMLInputElement>(null);
+  const ocrDocInputRef = useRef<HTMLInputElement>(null);
+  const [ocrTargetPayId, setOcrTargetPayId] = useState<string>('');
 
   const [newPersonOpen, setNewPersonOpen] = useState(false);
   const [personForm, setPersonForm] = useState({
@@ -229,8 +245,13 @@ export function PersonalView({
 
   const activeProfileId = externalPersonId || profilePersonId;
   useEffect(() => {
-    if (externalPersonId) setTab('Datos personales');
-  }, [externalPersonId]);
+    if (!externalPersonId) return;
+    if (externalPersonTab === 'documentos') setTab('Documentos');
+    else if (externalPersonTab === 'sueldos' || externalPersonTab === 'vinculos') {
+      setTab('Sueldos (Planilla / RH)');
+    } else if (externalPersonTab === 'asistencia') setTab('Asistencia');
+    else setTab('Datos personales');
+  }, [externalPersonId, externalPersonTab]);
 
   useEffect(() => {
     return () => {
@@ -347,7 +368,107 @@ export function PersonalView({
       desde: rCfg?.desde || defaultStart,
       hasta: rCfg?.hasta || defaultEnd,
     });
-  }, [activePerson?.id, activeProfile?.planillaFija, activeProfile?.rhConfig, pid]);
+    setOcrTargetPayId(currentMonthLinks[0]?.id || '');
+  }, [activePerson?.id, activeProfile?.planillaFija, activeProfile?.rhConfig, pid, currentMonthLinks.length]);
+
+  const hasActivePlanilla = Boolean(
+    activeProfile?.planillaFija?.activo ||
+      currentMonthLinks.some((l) => /planilla/i.test(l.regimen))
+  );
+  const hasActiveRh = Boolean(
+    activeProfile?.rhConfig?.activo ||
+      currentMonthLinks.some((l) => /\brh\b|honorario/i.test(l.regimen))
+  );
+
+  const handleFichaOcrUploadFiles = async (files: FileList | File[] | null) => {
+    if (!activePerson || !files) return;
+    const arr = Array.from(files);
+    if (arr.length === 0) return;
+    if (!pid || !currentPeriod || currentPeriod.cerrado) {
+      alertError('Lectura de documentos', 'Selecciona un periodo abierto para cargar documentos de asistencia.');
+      return;
+    }
+    try {
+      for (const f of arr) {
+        if (!/\.(png|jpe?g|webp|pdf)$/i.test(f.name) && !f.type.startsWith('image/') && f.type !== 'application/pdf') {
+          throw new Error('Selecciona imágenes PNG, JPG, WEBP o documentos PDF.');
+        }
+        if (f.size > 20 * 1024 * 1024) {
+          throw new Error(`El archivo "${f.name}" supera el límite de 20 MB.`);
+        }
+      }
+      const targetPayId = ocrTargetPayId || currentMonthLinks[0]?.id || '';
+      const targetPay = targetPayId
+        ? currentMonthLinks.find((l) => l.id === targetPayId) || null
+        : null;
+      const loaded = await Promise.all(
+        arr.map(async (f, idx) => ({
+          id: uid(),
+          name: f.name || `Captura_asistencia_${idx + 1}.png`,
+          dataUrl: await readFileAsDataUrl(f),
+        }))
+      );
+      mutate((d) => {
+        if (targetPayId) getWritablePay(d, targetPayId);
+        for (const item of loaded) {
+          d.documents.push({
+            id: item.id,
+            pago: targetPayId || null,
+            periodo: pid,
+            nombre: item.name,
+            contenidoDataUrl: item.dataUrl,
+            sha: `${item.name}-${item.dataUrl.length}`,
+            ocr: '',
+            confirmado: 0,
+            eliminado: 0,
+          });
+        }
+        addAudit(
+          d,
+          'Subir documento desde ficha',
+          `${activePerson.apellidos} ${activePerson.nombres}: ${loaded.map((x) => x.name).join(', ')}`
+        );
+      });
+      await recordWorkerLog({
+        accion: 'Subir documento de asistencia desde ficha',
+        trabajador: `${activePerson.apellidos} ${activePerson.nombres}`.trim(),
+        personaId: activePerson.id,
+        categoria: 'documento',
+        empresa: targetPay?.empresa || '',
+        detalle: `${loaded.length} archivo(s): ${loaded.map((x) => x.name).join(', ')}${targetPay ? ` · Vínculo ${targetPay.empresa} (${targetPay.regimen})` : ''}`,
+      });
+      toast(`${loaded.length} documento(s) cargado(s) en la ficha`);
+    } catch (err) {
+      alertError('Subir documento OCR', err);
+    }
+  };
+
+  useEffect(() => {
+    if (!activePerson || tab !== 'Documentos' || docPreview || addLinkOpen || newPersonOpen || bankPayId) {
+      return;
+    }
+    const onPaste = (e: ClipboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT')) {
+        return;
+      }
+      const clip = e.clipboardData?.items;
+      if (!clip) return;
+      const pasted: File[] = [];
+      for (const item of Array.from(clip)) {
+        if (item.type.startsWith('image/') || item.type === 'application/pdf') {
+          const f = item.getAsFile();
+          if (f) pasted.push(f);
+        }
+      }
+      if (pasted.length > 0) {
+        e.preventDefault();
+        void handleFichaOcrUploadFiles(pasted);
+      }
+    };
+    window.addEventListener('paste', onPaste);
+    return () => window.removeEventListener('paste', onPaste);
+  }, [activePerson?.id, tab, docPreview, addLinkOpen, newPersonOpen, bankPayId, pid, ocrTargetPayId]);
 
   const combinedMonthTotal = useMemo(
     () => currentMonthLinks.reduce((acc, l) => acc + dec(l.sueldo), 0),
@@ -381,6 +502,8 @@ export function PersonalView({
       const fullName = `${apellidos} ${nombres}`.trim();
       const isEdit = Boolean(editingPersonId);
       const targetId = editingPersonId || uid();
+      const prevPerson = isEdit ? db.people.find((x) => x.id === targetId) : undefined;
+      const prevProfile = isEdit ? db.profiles.find((f) => f.persona === targetId) : undefined;
 
       requestWorkerAuth(
         isEdit ? `Editar datos de ${fullName}` : `Crear ficha de ${fullName}`,
@@ -414,11 +537,26 @@ export function PersonalView({
             }
             addAudit(d, isEdit ? 'Actualizar ficha' : 'Nueva ficha', targetId);
           });
+          const changes: string[] = [];
+          if (isEdit && prevPerson) {
+            const prevFull = `${prevPerson.apellidos} ${prevPerson.nombres}`.trim();
+            if (prevFull !== fullName) changes.push(`Nombre: ${prevFull} → ${fullName}`);
+            if ((prevPerson.dni || '') !== dni) changes.push(`DNI: ${prevPerson.dni || '—'} → ${dni || '—'}`);
+            if ((prevProfile?.nacimiento || '') !== personForm.nacimiento) {
+              changes.push(`Nacimiento: ${prevProfile?.nacimiento || '—'} → ${personForm.nacimiento || '—'}`);
+            }
+            if ((prevProfile?.observaciones || '') !== personForm.observaciones) {
+              changes.push(`Obs: ${prevProfile?.observaciones || '—'} → ${personForm.observaciones || '—'}`);
+            }
+          }
           await recordWorkerLog({
             accion: isEdit ? 'Editar ficha personal' : 'Crear ficha personal',
             trabajador: fullName,
             personaId: targetId,
-            detalle: `DNI: ${dni || 'Sin DNI'}${personForm.observaciones ? ` · Obs: ${personForm.observaciones}` : ''}`,
+            categoria: 'personal',
+            detalle: isEdit
+              ? changes.join(' · ') || 'Ficha confirmada sin cambios de campo'
+              : `DNI: ${dni || 'Sin DNI'}${personForm.nacimiento ? ` · Nac: ${personForm.nacimiento}` : ''}${personForm.observaciones ? ` · Obs: ${personForm.observaciones}` : ''}`,
           });
           setNewPersonOpen(false);
           setEditingPersonId(null);
@@ -458,6 +596,7 @@ export function PersonalView({
           accion: 'Actualizar foto de trabajador',
           trabajador: fullName,
           personaId: targetId,
+          categoria: 'personal',
           detalle: `Archivo: ${file.name} (${formatBytes(file.size)})`,
         });
         toast('Fotografía guardada');
@@ -481,6 +620,7 @@ export function PersonalView({
         accion: 'Eliminar foto de trabajador',
         trabajador: fullName,
         personaId: targetId,
+        categoria: 'personal',
         detalle: 'Fotografía retirada de la ficha',
       });
       toast('Fotografía retirada');
@@ -497,6 +637,8 @@ export function PersonalView({
       const fullName = `${activePerson.apellidos} ${activePerson.nombres}`.trim();
       const targetId = activePerson.id;
       const cleanSueldo = moneyStr(planillaDraft.sueldo);
+      const prevPlan = activeProfile?.planillaFija;
+      const nextEmpresa = planillaDraft.empresa.trim();
 
       requestWorkerAuth(
         `Guardar Planilla permanente de ${fullName} (S/ ${cleanSueldo})`,
@@ -510,7 +652,7 @@ export function PersonalView({
             }
             prof.planillaFija = {
               activo: true,
-              empresa: planillaDraft.empresa.trim(),
+              empresa: nextEmpresa,
               cargo: planillaDraft.cargo.trim(),
               proyecto: planillaDraft.proyecto.trim(),
               sueldo: cleanSueldo,
@@ -520,14 +662,20 @@ export function PersonalView({
             addAudit(
               d,
               'Configurar Planilla fija',
-              `${fullName}: ${planillaDraft.empresa.trim()} S/ ${cleanSueldo}`
+              `${fullName}: ${nextEmpresa} S/ ${cleanSueldo}`
             );
           });
+          const diffInfo =
+            prevPlan?.activo && prevPlan.sueldo !== cleanSueldo
+              ? `Sueldo Planilla: S/ ${prevPlan.sueldo} → S/ ${cleanSueldo}`
+              : `Sueldo Planilla: S/ ${cleanSueldo}`;
           await recordWorkerLog({
             accion: 'Configurar Planilla permanente',
             trabajador: fullName,
             personaId: targetId,
-            detalle: `${planillaDraft.empresa.trim()} · S/ ${cleanSueldo} · Cargo: ${planillaDraft.cargo.trim() || '—'} · Aplicado a ${syncStats.created + syncStats.updated} periodo(s)`,
+            categoria: 'sueldo',
+            empresa: nextEmpresa,
+            detalle: `${nextEmpresa} · ${diffInfo} · Cargo: ${planillaDraft.cargo.trim() || '—'} · Aplicado a ${syncStats.created + syncStats.updated} periodo(s)`,
           });
           toast('Planilla permanente guardada y aplicada');
         }
@@ -541,37 +689,56 @@ export function PersonalView({
     if (!activePerson) return;
     const fullName = `${activePerson.apellidos} ${activePerson.nombres}`.trim();
     const targetId = activePerson.id;
-    requestWorkerAuth(`Quitar Planilla permanente de ${fullName}`, async () => {
-      mutate((d) => {
-        const prof = d.profiles.find((f) => f.persona === targetId);
-        if (prof?.planillaFija) {
-          prof.planillaFija.activo = false;
-        }
-        if (pid) {
-          const openPlanilla = d.pays.find(
-            (p) =>
-              p.periodo === pid &&
-              !p.eliminado &&
-              p.persona === targetId &&
-              p.regimen.trim().toLowerCase() === 'planilla' &&
-              (p.estado || '').toUpperCase() !== 'PAGADO'
-          );
-          if (openPlanilla) {
-            deleteOrRestoreItem(d, 'pagos', openPlanilla.id, false);
+    const openPlanillaLink = currentMonthLinks.find((p) => /planilla/i.test(p.regimen));
+    const emp = activeProfile?.planillaFija?.empresa || openPlanillaLink?.empresa || '';
+    const sueldoPrev = activeProfile?.planillaFija?.sueldo || openPlanillaLink?.sueldo || '0.00';
+
+    requestWorkerAuth(
+      `Quitar Planilla de ${fullName}`,
+      async (reason) => {
+        mutate((d) => {
+          const prof = d.profiles.find((f) => f.persona === targetId);
+          if (prof?.planillaFija) {
+            prof.planillaFija.activo = false;
           }
-        }
-        addAudit(d, 'Quitar Planilla fija', fullName);
-      });
-      await recordWorkerLog({
-        accion: 'Quitar Planilla permanente',
-        trabajador: fullName,
-        personaId: targetId,
-        detalle: currentPeriod
-          ? `Desactivada desde ${currentPeriod.mes} ${currentPeriod.anio}`
-          : 'Planilla fija desactivada',
-      });
-      toast('Planilla permanente retirada');
-    });
+          if (pid) {
+            const openPlanilla = d.pays.find(
+              (p) =>
+                p.periodo === pid &&
+                !p.eliminado &&
+                p.persona === targetId &&
+                /planilla/i.test(p.regimen) &&
+                (p.estado || '').toUpperCase() !== 'PAGADO'
+            );
+            if (openPlanilla) {
+              deleteOrRestoreItem(d, 'pagos', openPlanilla.id, false);
+            }
+          }
+          addAudit(
+            d,
+            'Quitar Planilla fija',
+            `${fullName}${reason ? ` · Motivo: ${reason}` : ''}`
+          );
+        });
+        await recordWorkerLog({
+          accion: 'Quitar Planilla permanente',
+          trabajador: fullName,
+          personaId: targetId,
+          categoria: 'sueldo',
+          empresa: emp,
+          motivo: reason || '',
+          detalle: `${emp || 'Planilla'} · S/ ${sueldoPrev}${
+            currentPeriod ? ` · Retirado en ${currentPeriod.mes} ${currentPeriod.anio}` : ''
+          }`,
+        });
+        toast('Planilla retirada y motivo registrado');
+      },
+      {
+        requireReason: true,
+        reasonLabel: '¿Por qué quitas la Planilla?',
+        reasonPlaceholder: 'Ej: Término de contrato en planilla, cambio de empresa o ajuste de régimen...',
+      }
+    );
   };
 
   const handleSaveRhConfig = (e: React.FormEvent) => {
@@ -595,6 +762,8 @@ export function PersonalView({
       const fullName = `${activePerson.apellidos} ${activePerson.nombres}`.trim();
       const targetId = activePerson.id;
       const cleanSueldo = moneyStr(rhDraft.sueldo);
+      const nextEmpresa = rhDraft.empresa.trim();
+      const prevRh = activeProfile?.rhConfig;
       const durationDesc =
         rhDraft.modo === 'mes'
           ? `Solo ${currentPeriod?.mes || ''} ${currentPeriod?.anio || ''}`.trim()
@@ -614,7 +783,7 @@ export function PersonalView({
             }
             prof.rhConfig = {
               activo: true,
-              empresa: rhDraft.empresa.trim(),
+              empresa: nextEmpresa,
               cargo: rhDraft.cargo.trim(),
               proyecto: rhDraft.proyecto.trim(),
               sueldo: cleanSueldo,
@@ -627,14 +796,20 @@ export function PersonalView({
             addAudit(
               d,
               'Configurar RH',
-              `${fullName}: ${rhDraft.empresa.trim()} S/ ${cleanSueldo} (${durationDesc})`
+              `${fullName}: ${nextEmpresa} S/ ${cleanSueldo} (${durationDesc})`
             );
           });
+          const diffInfo =
+            prevRh?.activo && prevRh.sueldo !== cleanSueldo
+              ? `Monto RH: S/ ${prevRh.sueldo} → S/ ${cleanSueldo}`
+              : `Monto RH: S/ ${cleanSueldo}`;
           await recordWorkerLog({
             accion: 'Configurar sueldo RH',
             trabajador: fullName,
             personaId: targetId,
-            detalle: `${rhDraft.empresa.trim()} · S/ ${cleanSueldo} · ${durationDesc} · Aplicado a ${syncStats.created + syncStats.updated} periodo(s)`,
+            categoria: 'sueldo',
+            empresa: nextEmpresa,
+            detalle: `${nextEmpresa} · ${diffInfo} · ${durationDesc} · Aplicado a ${syncStats.created + syncStats.updated} periodo(s)`,
           });
           toast('RH guardado y aplicado');
         }
@@ -648,37 +823,56 @@ export function PersonalView({
     if (!activePerson) return;
     const fullName = `${activePerson.apellidos} ${activePerson.nombres}`.trim();
     const targetId = activePerson.id;
-    requestWorkerAuth(`Quitar sueldo RH de ${fullName}`, async () => {
-      mutate((d) => {
-        const prof = d.profiles.find((f) => f.persona === targetId);
-        if (prof?.rhConfig) {
-          prof.rhConfig.activo = false;
-        }
-        if (pid) {
-          const openRh = d.pays.find(
-            (p) =>
-              p.periodo === pid &&
-              !p.eliminado &&
-              p.persona === targetId &&
-              /\brh\b|honorario/i.test(p.regimen) &&
-              (p.estado || '').toUpperCase() !== 'PAGADO'
-          );
-          if (openRh) {
-            deleteOrRestoreItem(d, 'pagos', openRh.id, false);
+    const openRhLink = currentMonthLinks.find((p) => /\brh\b|honorario/i.test(p.regimen));
+    const emp = activeProfile?.rhConfig?.empresa || openRhLink?.empresa || '';
+    const sueldoPrev = activeProfile?.rhConfig?.sueldo || openRhLink?.sueldo || '0.00';
+
+    requestWorkerAuth(
+      `Quitar sueldo RH de ${fullName}`,
+      async (reason) => {
+        mutate((d) => {
+          const prof = d.profiles.find((f) => f.persona === targetId);
+          if (prof?.rhConfig) {
+            prof.rhConfig.activo = false;
           }
-        }
-        addAudit(d, 'Quitar RH', fullName);
-      });
-      await recordWorkerLog({
-        accion: 'Quitar sueldo RH',
-        trabajador: fullName,
-        personaId: targetId,
-        detalle: currentPeriod
-          ? `Retirado en ${currentPeriod.mes} ${currentPeriod.anio}`
-          : 'Configuración RH desactivada',
-      });
-      toast('RH retirado');
-    });
+          if (pid) {
+            const openRh = d.pays.find(
+              (p) =>
+                p.periodo === pid &&
+                !p.eliminado &&
+                p.persona === targetId &&
+                /\brh\b|honorario/i.test(p.regimen) &&
+                (p.estado || '').toUpperCase() !== 'PAGADO'
+            );
+            if (openRh) {
+              deleteOrRestoreItem(d, 'pagos', openRh.id, false);
+            }
+          }
+          addAudit(
+            d,
+            'Quitar RH',
+            `${fullName}${reason ? ` · Motivo: ${reason}` : ''}`
+          );
+        });
+        await recordWorkerLog({
+          accion: 'Quitar sueldo RH',
+          trabajador: fullName,
+          personaId: targetId,
+          categoria: 'sueldo',
+          empresa: emp,
+          motivo: reason || '',
+          detalle: `${emp || 'RH'} · S/ ${sueldoPrev}${
+            currentPeriod ? ` · Retirado en ${currentPeriod.mes} ${currentPeriod.anio}` : ''
+          }`,
+        });
+        toast('RH retirado y motivo registrado');
+      },
+      {
+        requireReason: true,
+        reasonLabel: '¿Por qué quitas el RH?',
+        reasonPlaceholder: 'Ej: Término de servicio por honorarios, no prestó servicios este mes...',
+      }
+    );
   };
 
   const handleSaveLinkModal = (e: React.FormEvent) => {
@@ -699,6 +893,15 @@ export function PersonalView({
 
       if (editingLinkId) {
         const targetLinkId = editingLinkId;
+        const prevPay = db.pays.find((x) => x.id === targetLinkId);
+        const diffs: string[] = [];
+        if (prevPay) {
+          if (prevPay.empresa !== linkForm.empresa.trim()) diffs.push(`Empresa: ${prevPay.empresa} → ${linkForm.empresa.trim()}`);
+          if (prevPay.regimen !== linkForm.regimen.trim()) diffs.push(`Régimen: ${prevPay.regimen} → ${linkForm.regimen.trim()}`);
+          if (moneyStr(prevPay.sueldo || '0') !== cleanSueldo) diffs.push(`Sueldo: S/ ${moneyStr(prevPay.sueldo || '0')} → S/ ${cleanSueldo}`);
+          if ((prevPay.cargo || '') !== linkForm.cargo.trim()) diffs.push(`Cargo: ${prevPay.cargo || '—'} → ${linkForm.cargo.trim() || '—'}`);
+          if ((prevPay.proyecto || '') !== linkForm.proyecto.trim()) diffs.push(`Proyecto: ${prevPay.proyecto || '—'} → ${linkForm.proyecto.trim() || '—'}`);
+        }
         requestWorkerAuth(
           `Editar vínculo ${linkForm.empresa.trim()} (${linkForm.regimen.trim()}) de ${fullName}`,
           async () => {
@@ -717,7 +920,11 @@ export function PersonalView({
               accion: 'Editar vínculo salarial',
               trabajador: fullName,
               personaId: targetPersonId,
-              detalle: `${linkForm.empresa.trim()} · ${linkForm.regimen.trim()} · S/ ${cleanSueldo}`,
+              categoria: 'sueldo',
+              empresa: linkForm.empresa.trim(),
+              detalle:
+                diffs.join(' · ') ||
+                `${linkForm.empresa.trim()} · ${linkForm.regimen.trim()} · S/ ${cleanSueldo}`,
             });
             setAddLinkOpen(false);
             setEditingLinkId(null);
@@ -760,6 +967,8 @@ export function PersonalView({
               accion: 'Agregar vínculo salarial',
               trabajador: fullName,
               personaId: targetPersonId,
+              categoria: 'sueldo',
+              empresa: linkForm.empresa.trim(),
               detalle: `${currentPeriod.mes} ${currentPeriod.anio} · ${linkForm.empresa.trim()} (${linkForm.regimen.trim()}) · S/ ${cleanSueldo}`,
             });
             setAddLinkOpen(false);
@@ -801,6 +1010,7 @@ export function PersonalView({
     const fullName = `${activePerson.apellidos} ${activePerson.nombres}`.trim();
     const targetPersonId = activePerson.id;
     const targetPayId = bankPayId;
+    const bankPay = db.pays.find((x) => x.id === targetPayId);
     requestWorkerAuth(`Actualizar datos bancarios de ${fullName}`, async () => {
       try {
         mutate((d) => {
@@ -814,7 +1024,9 @@ export function PersonalView({
           accion: 'Editar datos bancarios',
           trabajador: fullName,
           personaId: targetPersonId,
-          detalle: `Vínculo #${targetPayId.slice(0, 8)} · Moneda ${bankForm.Moneda || 'PEN'}`,
+          categoria: 'personal',
+          empresa: bankPay?.empresa || '',
+          detalle: `Vínculo #${targetPayId.slice(0, 8)} · Moneda ${bankForm.Moneda || 'PEN'} · BCP:${bankForm.BCP || '—'} · BBVA:${bankForm.BBVA || '—'}`,
         });
         setBankPayId(null);
         toast('Datos bancarios actualizados');
@@ -856,6 +1068,18 @@ export function PersonalView({
           addAudit(d, 'Justificación', id);
         }
       });
+      if (activePerson) {
+        const payRow = db.pays.find((x) => x.id === justForm.payId);
+        void recordWorkerLog({
+          accion: justForm.id ? 'Editar justificación' : 'Registrar justificación',
+          trabajador: `${activePerson.apellidos} ${activePerson.nombres}`.trim(),
+          personaId: activePerson.id,
+          categoria: 'asistencia',
+          empresa: payRow?.empresa || '',
+          motivo: justForm.motivo.trim(),
+          detalle: `${justForm.fecha} · ${justForm.tipo.trim()} · Estado: ${justForm.estado}`,
+        });
+      }
       setJustModalOpen(false);
       toast('Justificación guardada');
     } catch (err) {
@@ -864,33 +1088,43 @@ export function PersonalView({
   };
 
   const handleDeletePerson = (personId: string, fullName: string) => {
-    requestWorkerAuth(`Eliminar ficha permanente de ${fullName}`, async () => {
-      try {
-        const docsToDelete = (db.workerDocs || []).filter(
-          (w) => w.persona === personId
-        );
-        mutate((d) => {
-          deletePerson(d, personId);
-          d.workerDocs = (d.workerDocs || []).filter(
-            (w) => w.persona !== personId
+    requestWorkerAuth(
+      `Eliminar ficha permanente de ${fullName}`,
+      async (reason) => {
+        try {
+          const docsToDelete = (db.workerDocs || []).filter(
+            (w) => w.persona === personId
           );
-        });
-        for (const doc of docsToDelete) {
-          await deleteProtectedFile(doc.id);
+          mutate((d) => {
+            deletePerson(d, personId);
+            d.workerDocs = (d.workerDocs || []).filter(
+              (w) => w.persona !== personId
+            );
+          });
+          for (const doc of docsToDelete) {
+            await deleteProtectedFile(doc.id);
+          }
+          await recordWorkerLog({
+            accion: 'Eliminar ficha de trabajador',
+            trabajador: fullName,
+            personaId: personId,
+            categoria: 'personal',
+            motivo: reason || '',
+            detalle: `Ficha y ${docsToDelete.length} documento(s) del legajo eliminados`,
+          });
+          if (selectedId === personId) setSelectedId(null);
+          if (activeProfileId === personId) closeProfile();
+          toast('Ficha eliminada');
+        } catch (err) {
+          alertError('Eliminar ficha', err);
         }
-        await recordWorkerLog({
-          accion: 'Eliminar ficha de trabajador',
-          trabajador: fullName,
-          personaId: personId,
-          detalle: `Ficha y ${docsToDelete.length} documento(s) del legajo eliminados`,
-        });
-        if (selectedId === personId) setSelectedId(null);
-        if (activeProfileId === personId) closeProfile();
-        toast('Ficha eliminada');
-      } catch (err) {
-        alertError('Eliminar ficha', err);
+      },
+      {
+        requireReason: true,
+        reasonLabel: '¿Por qué eliminas la ficha de este trabajador?',
+        reasonPlaceholder: 'Ej: Cese definitivo, registro duplicado...',
       }
-    });
+    );
   };
 
   const handleTrashLink = (pay: PayLink) => {
@@ -899,23 +1133,72 @@ export function PersonalView({
     const targetPersonId = activePerson.id;
     requestWorkerAuth(
       `Retirar vínculo ${pay.empresa} (${pay.regimen}) de ${fullName}`,
-      async () => {
+      async (reason) => {
         try {
           mutate((d) => {
             deleteOrRestoreItem(d, 'pagos', pay.id, false);
+            addAudit(
+              d,
+              'Retirar vínculo salarial',
+              `${fullName} · ${pay.empresa} (${pay.regimen})${reason ? ` · Motivo: ${reason}` : ''}`
+            );
           });
           await recordWorkerLog({
             accion: 'Retirar vínculo salarial',
             trabajador: fullName,
             personaId: targetPersonId,
+            categoria: 'sueldo',
+            empresa: pay.empresa,
+            motivo: reason || '',
             detalle: `${pay.empresa} · ${pay.regimen} · S/ ${pay.sueldo || '0.00'}`,
           });
-          toast('Vínculo enviado a Papelera');
+          toast('Vínculo enviado a Papelera y motivo registrado');
         } catch (err) {
           alertError('Eliminar vínculo', err);
         }
+      },
+      {
+        requireReason: true,
+        reasonLabel: `¿Por qué retiras ${pay.regimen} de ${pay.empresa}?`,
+        reasonPlaceholder: 'Ej: Cese en este vínculo, reemplazo por otro régimen, corrección de mes...',
       }
     );
+  };
+
+  const handleQuickApproveAtt = (att: AttendanceRecord, link: PayLink) => {
+    if (!activePerson) return;
+    if (!currentPeriod || currentPeriod.cerrado) {
+      alertError('Aprobar jornada', 'El periodo seleccionado está cerrado.');
+      return;
+    }
+    if ((link.estado || '').toUpperCase() === 'PAGADO') {
+      alertError('Aprobar jornada', 'Pago confirmado: reabrir el pago antes de aprobar jornadas.');
+      return;
+    }
+    if (att.esperados === null || att.minutos === null || att.estado === 'Pendiente') {
+      toast('Completa o revisa las marcaciones antes de aprobar.');
+      closeProfile();
+      onEditAttendance(link.id, att.id);
+      return;
+    }
+    try {
+      mutate((d) => {
+        approveAttendanceBatch(d, [att.id]);
+      });
+      void recordWorkerLog({
+        accion: 'Jornada aprobada desde ficha',
+        trabajador: `${activePerson.apellidos} ${activePerson.nombres}`.trim(),
+        personaId: activePerson.id,
+        categoria: 'asistencia',
+        empresa: link.empresa,
+        detalle: `Fecha ${att.fecha} · Efectivos: ${durationLabel(att.minutos)} · Esperados: ${durationLabel(att.esperados)}`,
+      });
+      toast(`Jornada del ${att.fecha} aprobada.`);
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Revisa la jornada antes de aprobar.');
+      closeProfile();
+      onEditAttendance(link.id, att.id);
+    }
   };
 
   const handleProtectedDocUpload = async (
@@ -969,6 +1252,7 @@ export function PersonalView({
             accion: 'Subir documento protegido',
             trabajador: fullName,
             personaId: targetPersonId,
+            categoria: 'documento',
             detalle: `${chosenCategory}: ${file.name} (${formatBytes(bytes.byteLength)}, ${almacen === 'pc_hidden' ? 'Carpeta oculta PC' : 'Bóveda local'})`,
           });
           toast(
@@ -1012,7 +1296,7 @@ export function PersonalView({
     const targetPersonId = activePerson.id;
     requestWorkerAuth(
       `Eliminar ${meta.categoria} (${meta.nombre}) de ${fullName}`,
-      async () => {
+      async (reason) => {
         try {
           await deleteProtectedFile(meta.id);
           mutate((d) => {
@@ -1026,12 +1310,19 @@ export function PersonalView({
             accion: 'Eliminar documento protegido',
             trabajador: fullName,
             personaId: targetPersonId,
+            categoria: 'documento',
+            motivo: reason || '',
             detalle: `${meta.categoria}: ${meta.nombre}`,
           });
           toast('Documento eliminado del legajo');
         } catch (err) {
           alertError('Eliminar documento', err);
         }
+      },
+      {
+        requireReason: true,
+        reasonLabel: '¿Por qué eliminas este documento protegido?',
+        reasonPlaceholder: 'Ej: Documento vencido o reemplazado por versión actualizada...',
       }
     );
   };
@@ -1339,7 +1630,7 @@ export function PersonalView({
         )}
       </div>
 
-      {/* Hidden inputs for worker photo and legajo PDF */}
+      {/* Hidden inputs for worker photo, legajo PDF and OCR docs */}
       <input
         ref={photoInputRef}
         type="file"
@@ -1353,6 +1644,17 @@ export function PersonalView({
         accept=".pdf,image/*"
         className="hidden"
         onChange={handleProtectedDocUpload}
+      />
+      <input
+        ref={ocrDocInputRef}
+        type="file"
+        multiple
+        accept=".png,.jpg,.jpeg,.webp,.pdf"
+        className="hidden"
+        onChange={(e) => {
+          void handleFichaOcrUploadFiles(e.target.files);
+          e.target.value = '';
+        }}
       />
 
       {/* Profile Modal */}
@@ -1594,8 +1896,9 @@ export function PersonalView({
                           <Lock className="w-3.5 h-3.5" />
                           <span>Guardar Planilla permanente</span>
                         </Button>
-                        {activeProfile?.planillaFija?.activo && (
+                        {hasActivePlanilla && (
                           <Button
+                            type="button"
                             size="sm"
                             kind="danger"
                             onClick={handleRemovePlanillaConfig}
@@ -1741,8 +2044,9 @@ export function PersonalView({
                           <Lock className="w-3.5 h-3.5" />
                           <span>Guardar RH</span>
                         </Button>
-                        {activeProfile?.rhConfig?.activo && (
+                        {hasActiveRh && (
                           <Button
+                            type="button"
                             size="sm"
                             kind="danger"
                             onClick={handleRemoveRhConfig}
@@ -1883,6 +2187,7 @@ export function PersonalView({
                             {currentMonthLinks.flatMap((l) =>
                               db.attendance
                                 .filter((a) => a.pago === l.id && !a.eliminado)
+                                .sort((a, b) => a.fecha.localeCompare(b.fecha))
                                 .map((a) => (
                                   <tr
                                     key={a.id}
@@ -1905,11 +2210,26 @@ export function PersonalView({
                                       {a.minutos ?? ''}
                                     </td>
                                     <td className="px-3 py-1.5">{a.estado}</td>
-                                    <td className="px-3 py-1.5">
-                                      <StatusBadge
-                                        text={a.aprobado ? 'Aprobado' : 'Pendiente'}
-                                        tone={a.aprobado ? 'success' : 'warning'}
-                                      />
+                                    <td
+                                      className="px-3 py-1.5"
+                                      onClick={(e) => e.stopPropagation()}
+                                    >
+                                      <div className="inline-flex items-center gap-1.5">
+                                        <StatusBadge
+                                          text={a.aprobado ? 'Aprobado' : 'Pendiente'}
+                                          tone={a.aprobado ? 'success' : 'warning'}
+                                        />
+                                        {!a.aprobado && currentPeriod && !currentPeriod.cerrado && (
+                                          <Button
+                                            size="sm"
+                                            kind="primary"
+                                            onClick={() => handleQuickApproveAtt(a, l)}
+                                          >
+                                            <Check className="w-3 h-3" />
+                                            <span>Aprobar</span>
+                                          </Button>
+                                        )}
+                                      </div>
                                     </td>
                                   </tr>
                                 ))
@@ -2099,28 +2419,103 @@ export function PersonalView({
                     )}
                   </div>
 
-                  {/* Existing Attendance / Period Documents Section */}
-                  <div className="space-y-2">
-                    <div className="text-[12.5px] font-semibold flex items-center gap-1.5">
-                      <FileText className="w-3.5 h-3.5 text-[var(--muted)]" />
-                      <span>Documentos vinculados al mes (asistencia / OCR)</span>
+                  {/* Attendance / OCR Documents Section directly inside worker Ficha */}
+                  <div className="bg-[var(--surface)] border border-[var(--border)] rounded-[8px] p-3.5 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <div className="text-[13.5px] font-semibold flex items-center gap-1.5">
+                          <FileScan className="w-4 h-4 text-[var(--primary)]" />
+                          <span>Lectura de documentos y asistencia (OCR)</span>
+                        </div>
+                        <p className="text-[11.5px] text-[var(--muted)]">
+                          Sube, arrastra o pega (Ctrl+V) capturas de reloj o partes de asistencia directamente en la ficha de {activePerson.nombres}.
+                        </p>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        {currentMonthLinks.length > 0 && (
+                          <select
+                            value={ocrTargetPayId}
+                            onChange={(e) => setOcrTargetPayId(e.target.value)}
+                            className="bg-[var(--bg)] border border-[var(--border)] rounded-[6px] px-2.5 py-1.5 text-[12px]"
+                          >
+                            {currentMonthLinks.map((l) => (
+                              <option key={l.id} value={l.id}>
+                                {l.empresa} · {l.regimen}
+                              </option>
+                            ))}
+                          </select>
+                        )}
+                        <Button
+                          size="sm"
+                          kind="primary"
+                          disabled={!currentPeriod || Boolean(currentPeriod.cerrado)}
+                          onClick={() => ocrDocInputRef.current?.click()}
+                        >
+                          <Upload className="w-3.5 h-3.5" />
+                          <span>Cargar imagen / PDF OCR</span>
+                        </Button>
+                      </div>
                     </div>
-                    <div className="bg-[var(--surface)] border border-[var(--border)] rounded-[6px] overflow-x-auto">
-                      <table className="w-full text-left border-collapse text-[13px]">
+
+                    <div
+                      onDragOver={(e) => e.preventDefault()}
+                      onDrop={(e) => {
+                        e.preventDefault();
+                        void handleFichaOcrUploadFiles(e.dataTransfer.files);
+                      }}
+                      onClick={() =>
+                        currentPeriod &&
+                        !currentPeriod.cerrado &&
+                        ocrDocInputRef.current?.click()
+                      }
+                      className="border border-dashed border-[var(--border-strong)] bg-[var(--bg)] hover:bg-[var(--hover)] rounded-[6px] p-3 text-center text-[12.5px] text-[var(--muted)] cursor-pointer flex items-center justify-center gap-2 transition-colors"
+                    >
+                      <Upload className="w-4 h-4 text-[var(--primary)] shrink-0" />
+                      <span>
+                        Arrastra capturas PNG/JPG/WEBP o PDF aquí, haz clic o presiona Ctrl+V para adjuntarlas al mes actual
+                      </span>
+                    </div>
+
+                    <div className="border border-[var(--border)] rounded-[6px] overflow-x-auto">
+                      <table className="w-full text-left border-collapse text-[12.5px]">
                         <thead>
-                          <tr className="bg-[var(--surface-subtle)] text-[12px] font-semibold text-[var(--muted)]">
+                          <tr className="bg-[var(--surface-subtle)] text-[11.5px] font-semibold text-[var(--muted)]">
                             <th className="px-3 py-1.5">Documento</th>
+                            <th className="px-3 py-1.5">Vínculo</th>
                             <th className="px-3 py-1.5">Estado</th>
-                            <th className="px-3 py-1.5"></th>
+                            <th className="px-3 py-1.5 text-right">Acción</th>
                           </tr>
                         </thead>
                         <tbody>
-                          {currentMonthLinks.flatMap((l) =>
-                            db.documents
-                              .filter((d) => d.pago === l.id && !d.eliminado)
-                              .map((d) => (
+                          {(() => {
+                            const monthPayMap = new Map(currentMonthLinks.map((l) => [l.id, l]));
+                            const rowsForWorker = db.documents.filter(
+                              (d) =>
+                                !d.eliminado &&
+                                d.periodo === pid &&
+                                d.pago &&
+                                monthPayMap.has(d.pago)
+                            );
+                            if (rowsForWorker.length === 0) {
+                              return (
+                                <tr>
+                                  <td
+                                    colSpan={4}
+                                    className="px-3 py-4 text-center text-[12px] text-[var(--muted)]"
+                                  >
+                                    Sin capturas de asistencia cargadas para este trabajador en el mes actual.
+                                  </td>
+                                </tr>
+                              );
+                            }
+                            return rowsForWorker.map((d) => {
+                              const lnk = d.pago ? monthPayMap.get(d.pago) : undefined;
+                              return (
                                 <tr key={d.id} className="border-t border-[var(--border)]">
-                                  <td className="px-3 py-1.5">{d.nombre}</td>
+                                  <td className="px-3 py-1.5 font-medium">{d.nombre}</td>
+                                  <td className="px-3 py-1.5 text-[var(--muted)]">
+                                    {lnk ? `${lnk.empresa} / ${lnk.regimen}` : '—'}
+                                  </td>
                                   <td className="px-3 py-1.5">
                                     <StatusBadge
                                       text={d.confirmado ? 'Revisado' : 'Pendiente'}
@@ -2130,17 +2525,20 @@ export function PersonalView({
                                   <td className="px-3 py-1.5 text-right">
                                     <Button
                                       size="sm"
+                                      kind="primary"
                                       onClick={() => {
                                         closeProfile();
                                         onOpenDocument(d.id);
                                       }}
                                     >
-                                      Revisar / OCR
+                                      <FileScan className="w-3.5 h-3.5" />
+                                      <span>Revisar / OCR</span>
                                     </Button>
                                   </td>
                                 </tr>
-                              ))
-                          )}
+                              );
+                            });
+                          })()}
                         </tbody>
                       </table>
                     </div>

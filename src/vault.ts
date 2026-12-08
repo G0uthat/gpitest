@@ -1,9 +1,10 @@
-import type { WorkerSecurityLogEntry } from './types';
+import type { WorkerLogCategory, WorkerSecurityLogEntry } from './types';
 
 const IDB_NAME = 'gpi_ercon_protected_vault_v1';
-const IDB_VERSION = 1;
+const IDB_VERSION = 2;
 const STORE_FILES = 'files';
 const STORE_LOGS = 'security_logs';
+const STORE_TXT = 'txt_ledger';
 
 function bytesToBase64(bytes: Uint8Array): string {
   let binary = '';
@@ -58,6 +59,9 @@ function openVaultIdb(): Promise<IDBDatabase> {
       }
       if (!db.objectStoreNames.contains(STORE_LOGS)) {
         db.createObjectStore(STORE_LOGS, { keyPath: 'id' });
+      }
+      if (!db.objectStoreNames.contains(STORE_TXT)) {
+        db.createObjectStore(STORE_TXT, { keyPath: 'id' });
       }
     };
     req.onsuccess = () => resolve(req.result);
@@ -181,6 +185,9 @@ export async function buildChainedLogEntry(
     accion: string;
     trabajador: string;
     personaId?: string;
+    categoria?: WorkerLogCategory;
+    motivo?: string;
+    empresa?: string;
     detalle: string;
   }
 ): Promise<WorkerSecurityLogEntry> {
@@ -257,5 +264,98 @@ export async function readVaultLogs(): Promise<WorkerSecurityLogEntry[]> {
     }
   } catch {
     return [];
+  }
+}
+
+export function formatTxtAuditLine(entry: WorkerSecurityLogEntry): string {
+  const clean = (s?: string) => String(s || '').replace(/[\r\n|]+/g, ' ').trim();
+  const parts = [
+    `[${clean(entry.fecha)}]`,
+    clean(entry.categoria || 'general').toUpperCase(),
+    clean(entry.accion),
+    clean(entry.trabajador) + (entry.empresa ? ` (${clean(entry.empresa)})` : ''),
+    entry.motivo ? `POR_QUE: ${clean(entry.motivo)}` : 'POR_QUE: —',
+    clean(entry.detalle),
+    `SIG:${entry.hash.slice(0, 12)}`,
+  ];
+  return parts.join(' | ');
+}
+
+export async function appendProtectedTxtEntry(entry: WorkerSecurityLogEntry): Promise<void> {
+  const line = formatTxtAuditLine(entry);
+  if (typeof window !== 'undefined' && window.electronWindow?.vault?.appendTxtEntry) {
+    try {
+      await window.electronWindow.vault.appendTxtEntry(line);
+    } catch {
+      // Ignore Electron write issues cleanly
+    }
+    return;
+  }
+  try {
+    const db = await openVaultIdb();
+    try {
+      const prev = await new Promise<string>((resolve) => {
+        const tx = db.transaction(STORE_TXT, 'readonly');
+        const req = tx.objectStore(STORE_TXT).get('ledger');
+        req.onsuccess = () => {
+          const rec = req.result as { id: string; sealed?: Uint8Array } | undefined;
+          if (!rec?.sealed) {
+            resolve('');
+            return;
+          }
+          const raw = obfuscateBytes(new Uint8Array(rec.sealed), 'gpi_txt_ledger');
+          resolve(new TextDecoder().decode(raw));
+        };
+        req.onerror = () => resolve('');
+      });
+      const header = '# GPI-ERCON-GPS APP-ONLY BITACORA (SOLO LECTURA DEL SISTEMA)\n';
+      const body = prev.startsWith('# GPI-ERCON-GPS') ? prev : `${header}${prev}`;
+      const existingLines = body.split('\n').filter(Boolean);
+      const nextText = [existingLines[0], line, ...existingLines.slice(1, 2500)].join('\n') + '\n';
+      const sealed = obfuscateBytes(new TextEncoder().encode(nextText), 'gpi_txt_ledger');
+      await new Promise<void>((resolve, reject) => {
+        const tx = db.transaction(STORE_TXT, 'readwrite');
+        tx.objectStore(STORE_TXT).put({ id: 'ledger', sealed });
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error);
+      });
+    } finally {
+      db.close();
+    }
+  } catch {
+    // Ignore IDB unavailable in tests
+  }
+}
+
+export async function readProtectedTxtEntries(): Promise<string> {
+  if (typeof window !== 'undefined' && window.electronWindow?.vault?.readTxtLedger) {
+    try {
+      return await window.electronWindow.vault.readTxtLedger();
+    } catch {
+      return '';
+    }
+  }
+  try {
+    const db = await openVaultIdb();
+    try {
+      return await new Promise<string>((resolve) => {
+        const tx = db.transaction(STORE_TXT, 'readonly');
+        const req = tx.objectStore(STORE_TXT).get('ledger');
+        req.onsuccess = () => {
+          const rec = req.result as { id: string; sealed?: Uint8Array } | undefined;
+          if (!rec?.sealed) {
+            resolve('');
+            return;
+          }
+          const raw = obfuscateBytes(new Uint8Array(rec.sealed), 'gpi_txt_ledger');
+          resolve(new TextDecoder().decode(raw));
+        };
+        req.onerror = () => resolve('');
+      });
+    } finally {
+      db.close();
+    }
+  } catch {
+    return '';
   }
 }

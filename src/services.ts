@@ -1305,3 +1305,67 @@ export function nextPendingPayId(
   }
   return null;
 }
+
+export interface UpcomingBirthday {
+  personId: string;
+  fullName: string;
+  nacimiento: string;
+  daysLeft: number;
+  dateLabel: string;
+  monthIndex: number;
+  dayOfMonth: number;
+  turningAge: number | null;
+}
+
+export function getUpcomingBirthdays(
+  db: AppDatabase,
+  refDate: Date = new Date(),
+  maxDays = 3
+): UpcomingBirthday[] {
+  const baseUtc = Date.UTC(refDate.getFullYear(), refDate.getMonth(), refDate.getDate());
+  const curYear = refDate.getFullYear();
+  const out: UpcomingBirthday[] = [];
+
+  for (const prof of db.profiles) {
+    if (!prof.nacimiento) continue;
+    const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(prof.nacimiento.trim());
+    if (!match) continue;
+    const birthYear = Number(match[1]);
+    const month = Number(match[2]);
+    const day = Number(match[3]);
+    if (month < 1 || month > 12 || day < 1 || day > 31) continue;
+
+    const person = db.people.find((p) => p.id === prof.persona);
+    if (!person) continue;
+
+    const safeBdayUtc = (yr: number) => {
+      const clampedDay = month === 2 && day === 29 && !((yr % 4 === 0 && yr % 100 !== 0) || yr % 400 === 0) ? 28 : day;
+      return Date.UTC(yr, month - 1, clampedDay);
+    };
+
+    let targetYear = curYear;
+    let targetUtc = safeBdayUtc(curYear);
+    if (targetUtc < baseUtc) {
+      targetYear = curYear + 1;
+      targetUtc = safeBdayUtc(targetYear);
+    }
+
+    const daysLeft = Math.round((targetUtc - baseUtc) / 86400000);
+    if (daysLeft >= 0 && daysLeft <= maxDays) {
+      const mesName = MONTHS[month - 1] || String(month);
+      out.push({
+        personId: person.id,
+        fullName: `${person.nombres} ${person.apellidos}`.trim(),
+        nacimiento: prof.nacimiento,
+        daysLeft,
+        dateLabel: `${String(day).padStart(2, '0')} de ${mesName}`,
+        monthIndex: month,
+        dayOfMonth: day,
+        turningAge: birthYear > 1900 && targetYear > birthYear ? targetYear - birthYear : null,
+      });
+    }
+  }
+
+  return out.sort((a, b) => a.daysLeft - b.daysLeft || a.fullName.localeCompare(b.fullName));
+}
+

@@ -9,6 +9,8 @@ export interface ElectronVaultAPI {
   deleteFile: (docId: string) => Promise<{ ok: boolean }>;
   readLogs: () => Promise<WorkerSecurityLogEntry[]>;
   appendLog: (entry: WorkerSecurityLogEntry) => Promise<{ ok: boolean; count: number }>;
+  readTxtLedger?: () => Promise<string>;
+  appendTxtEntry?: (line: string) => Promise<{ ok: boolean }>;
 }
 
 export interface ElectronWindowAPI {

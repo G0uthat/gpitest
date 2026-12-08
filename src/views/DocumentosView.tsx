@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { FileScan, Link2, Loader2, Plus, Trash2, Upload, ZoomIn, ZoomOut } from 'lucide-react';
+import { FileScan, FolderOpen, Link2, Loader2, Plus, Trash2, ZoomIn, ZoomOut } from 'lucide-react';
 import { MONTHS, type DocumentRecord, type OcrRow } from '../types';
 import { useApp } from '../store';
 import {
@@ -14,31 +14,19 @@ import { extractTimeMarks, minutos } from '../motor';
 import { parseAttendanceText, scanDocumentImage } from '../ocr';
 import { Button, Modal, StatusBadge } from '../components/UI';
 
-function readFileAsDataUrl(file: File): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(String(reader.result || ''));
-    reader.onerror = () => reject(new Error('No se pudo leer el archivo'));
-    reader.readAsDataURL(file);
-  });
-}
-
 export function DocumentosView({
   externalDocId,
   onClearExternalDoc,
-  onOpenOcr,
+  onOpenPersonDocs,
 }: {
   externalDocId: string | null;
   onClearExternalDoc: () => void;
-  onOpenOcr?: () => void;
+  onOpenPersonDocs: (personId: string) => void;
 }) {
-  const { db, mutate, pid, company, confirm, toast, alertError } = useApp();
-  const fileRef = useRef<HTMLInputElement>(null);
+  const { db, mutate, pid, company, confirm, toast, alertError, recordWorkerLog } = useApp();
 
   const [selectedDocId, setSelectedDocId] = useState<string | null>(null);
-  const [uploadModalOpen, setUploadModalOpen] = useState(false);
-  const [uploadTargetPay, setUploadTargetPay] = useState<string>('');
-  const [pendingFiles, setPendingFiles] = useState<File[]>([]);
+  const [jumpPersonId, setJumpPersonId] = useState<string>('');
 
   const [assocDocId, setAssocDocId] = useState<string | null>(null);
   const [assocPayId, setAssocPayId] = useState<string>('');
@@ -116,6 +104,20 @@ export function DocumentosView({
     setOcrStatus('Pulsa "Detectar horas / OCR" para leer la imagen, o revisa las filas y termina.');
   };
 
+  const sortedPeople = useMemo(
+    () =>
+      [...db.people].sort((a, b) =>
+        `${a.apellidos} ${a.nombres}`.localeCompare(`${b.apellidos} ${b.nombres}`)
+      ),
+    [db.people]
+  );
+
+  useEffect(() => {
+    if (!jumpPersonId && sortedPeople.length > 0) {
+      setJumpPersonId(sortedPeople[0].id);
+    }
+  }, [jumpPersonId, sortedPeople]);
+
   useEffect(() => {
     if (externalDocId) {
       const d = db.documents.find((x) => x.id === externalDocId && !x.eliminado);
@@ -123,88 +125,6 @@ export function DocumentosView({
       onClearExternalDoc();
     }
   }, [externalDocId]);
-
-  useEffect(() => {
-    if (uploadModalOpen || reviewDocId) return;
-    const handlePaste = (e: ClipboardEvent) => {
-      const target = e.target as HTMLElement | null;
-      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')) return;
-      const clip = e.clipboardData?.items;
-      if (!clip || !opened) return;
-      const files: File[] = [];
-      for (const item of Array.from(clip)) {
-        if (item.type.startsWith('image/')) {
-          const f = item.getAsFile();
-          if (f) files.push(f);
-        }
-      }
-      if (files.length > 0) {
-        e.preventDefault();
-        setPendingFiles(files);
-        setUploadTargetPay(links[0]?.pay.id || '');
-        setUploadModalOpen(true);
-      }
-    };
-    window.addEventListener('paste', handlePaste);
-    return () => window.removeEventListener('paste', handlePaste);
-  }, [uploadModalOpen, reviewDocId, opened, links]);
-
-  const handleFilesSelected = (files: FileList | null) => {
-    if (!files || files.length === 0) return;
-    if (!opened) {
-      alertError('Documentos', 'Selecciona un periodo abierto.');
-      return;
-    }
-    const valid: File[] = [];
-    for (const f of Array.from(files)) {
-      if (!/\.(png|jpe?g|webp|pdf)$/i.test(f.name)) {
-        alertError('Documentos', 'Selecciona imágenes PNG, JPG, WEBP o documentos PDF.');
-        return;
-      }
-      if (f.size > 20 * 1024 * 1024) {
-        alertError('Documentos', 'Archivo superior a 20 MB');
-        return;
-      }
-      valid.push(f);
-    }
-    setPendingFiles(valid);
-    setUploadTargetPay(links[0]?.pay.id || '');
-    setUploadModalOpen(true);
-  };
-
-  const handleConfirmUpload = async () => {
-    if (!pid || pendingFiles.length === 0) return;
-    try {
-      const loaded = await Promise.all(
-        pendingFiles.map(async (f) => ({
-          name: f.name,
-          dataUrl: await readFileAsDataUrl(f),
-        }))
-      );
-      mutate((d) => {
-        if (uploadTargetPay) getWritablePay(d, uploadTargetPay);
-        for (const item of loaded) {
-          d.documents.push({
-            id: uid(),
-            pago: uploadTargetPay || null,
-            periodo: pid,
-            nombre: item.name,
-            contenidoDataUrl: item.dataUrl,
-            sha: `${item.name}-${item.dataUrl.length}`,
-            ocr: '',
-            confirmado: 0,
-            eliminado: 0,
-          });
-        }
-        addAudit(d, 'Importar documentos', String(loaded.length));
-      });
-      setUploadModalOpen(false);
-      setPendingFiles([]);
-      toast('Documentos cargados');
-    } catch (err) {
-      alertError('Cargar documentos', err);
-    }
-  };
 
   const handleAssociate = () => {
     if (!assocDocId || !assocPayId || !pid) return;
@@ -226,6 +146,9 @@ export function DocumentosView({
   };
 
   const handleTrashDoc = (docId: string) => {
+    const docItem = db.documents.find((x) => x.id === docId);
+    const payRow = docItem?.pago ? db.pays.find((x) => x.id === docItem.pago) : undefined;
+    const per = payRow ? db.people.find((x) => x.id === payRow.persona) : undefined;
     confirm({
       title: 'Papelera',
       message: '¿Retirar el documento seleccionado? Podrás recuperarlo desde Papelera.',
@@ -234,6 +157,14 @@ export function DocumentosView({
         try {
           mutate((d) => {
             deleteOrRestoreItem(d, 'documentos', docId, false);
+          });
+          void recordWorkerLog({
+            accion: 'Retirar documento de asistencia',
+            trabajador: per ? `${per.apellidos} ${per.nombres}`.trim() : docItem?.nombre || docId,
+            personaId: per?.id,
+            categoria: 'documento',
+            empresa: payRow?.empresa || '',
+            detalle: `Archivo: ${docItem?.nombre || docId}`,
           });
           setSelectedDocId(null);
           toast('Enviado a Papelera');
@@ -416,6 +347,16 @@ export function DocumentosView({
           `${reviewDoc.id}${savedAttendanceCount ? ` · ${savedAttendanceCount} asistencias` : ''}`
         );
       });
+      const payRow = reviewPayId ? db.pays.find((x) => x.id === reviewPayId) : undefined;
+      const personRow = payRow ? db.people.find((x) => x.id === payRow.persona) : undefined;
+      void recordWorkerLog({
+        accion: 'Revisión documental OCR completada',
+        trabajador: personRow ? `${personRow.apellidos} ${personRow.nombres}`.trim() : reviewDoc.nombre,
+        personaId: personRow?.id,
+        categoria: 'documento',
+        empresa: payRow?.empresa || '',
+        detalle: `Archivo: ${reviewDoc.nombre} · ${rows.length} fila(s) · ${savedAttendanceCount} enviada(s) a Asistencia`,
+      });
       setReviewDocId(null);
       if (savedAttendanceCount > 0) {
         toast(
@@ -437,51 +378,64 @@ export function DocumentosView({
         <div>
           <h1 className="text-[20px] font-semibold tracking-tight">Lectura de documentos</h1>
           <p className="text-[12.5px] text-[var(--muted)]">
-            1. Carga o pega (Ctrl+V) la captura · 2. Asóciala al trabajador · 3. Revisa las marcas y termina la revisión.
+            La subida de documentos (legajo y capturas OCR) se realiza dentro de la ficha de cada trabajador. Aquí puedes revisar y aprobar documentos ya cargados.
           </p>
         </div>
-        {onOpenOcr && (
-          <Button kind="primary" disabled={!opened} onClick={onOpenOcr}>
-            <FileScan className="w-3.5 h-3.5" />
-            <span>Leer asistencia (OCR)</span>
-          </Button>
-        )}
       </div>
 
-      <input
-        ref={fileRef}
-        type="file"
-        multiple
-        accept=".png,.jpg,.jpeg,.webp,.pdf"
-        className="hidden"
-        onChange={(e) => {
-          handleFilesSelected(e.target.files);
-          e.target.value = '';
-        }}
-      />
-
-      {/* Drop zone */}
+      {/* Redirect banner to open worker's Ficha -> Documentos */}
       <div
         data-tour="docs-upload"
-        onDragOver={(e) => e.preventDefault()}
-        onDrop={(e) => {
-          e.preventDefault();
-          handleFilesSelected(e.dataTransfer.files);
-        }}
-        onClick={() => opened && fileRef.current?.click()}
-        className="border border-dashed border-[var(--border-strong)] bg-[var(--surface)] hover:bg-[var(--hover)] rounded-[8px] p-4 text-center text-[13px] text-[var(--muted)] cursor-pointer flex items-center justify-center gap-2.5 transition-colors"
+        className="bg-[var(--surface)] border border-[var(--border)] rounded-[8px] px-3.5 py-3 flex flex-wrap items-center justify-between gap-3 text-[12.5px]"
       >
-        <Upload className="w-4 h-4 text-[var(--primary)]" />
-        <span>
-          Arrastra imágenes (PNG, JPG, WEBP) o PDF aquí, haz clic para seleccionar o pega con Ctrl+V
-        </span>
+        <div className="space-y-0.5">
+          <div className="font-semibold text-[var(--text)]">
+            ¿Necesitas subir un documento o captura para un trabajador?
+          </div>
+          <div className="text-[var(--muted)]">
+            Elige al trabajador y abre directamente la pestaña <strong>Documentos</strong> de su ficha.
+          </div>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <select
+            value={jumpPersonId}
+            onChange={(e) => setJumpPersonId(e.target.value)}
+            className="bg-[var(--bg)] border border-[var(--border)] rounded-[6px] px-2.5 py-1.5 text-[12.5px] min-w-[240px]"
+          >
+            {sortedPeople.length === 0 ? (
+              <option value="">Sin trabajadores registrados</option>
+            ) : (
+              sortedPeople.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.apellidos} {p.nombres}
+                </option>
+              ))
+            )}
+          </select>
+          <Button
+            kind="primary"
+            disabled={!jumpPersonId}
+            onClick={() => jumpPersonId && onOpenPersonDocs(jumpPersonId)}
+          >
+            <FolderOpen className="w-3.5 h-3.5" />
+            <span>Abrir Ficha → Documentos</span>
+          </Button>
+        </div>
       </div>
 
       {/* Documents Table with Inline Actions */}
       <div className="flex-1 min-h-0 bg-[var(--surface)] border border-[var(--border)] rounded-[8px] overflow-auto">
         {docsList.length === 0 ? (
-          <div className="p-8 text-center text-[var(--muted)] text-[13px]">
-            No hay documentos cargados en este mes.
+          <div className="p-8 text-center text-[var(--muted)] text-[13px] space-y-2">
+            <div>No hay documentos cargados en este mes.</div>
+            {jumpPersonId && (
+              <div>
+                <Button size="sm" onClick={() => onOpenPersonDocs(jumpPersonId)}>
+                  <FolderOpen className="w-3.5 h-3.5" />
+                  <span>Subir desde Ficha del trabajador</span>
+                </Button>
+              </div>
+            )}
           </div>
         ) : (
           <table className="w-full text-left border-collapse text-[13px]">
@@ -557,48 +511,6 @@ export function DocumentosView({
           </table>
         )}
       </div>
-
-      {/* Upload Association Modal */}
-      <Modal
-        open={uploadModalOpen}
-        onClose={() => setUploadModalOpen(false)}
-        title="Cargar documentos"
-        subtitle={`${pendingFiles.length} archivo(s) listos para importar.`}
-        maxWidth="max-w-md"
-        footer={
-          <>
-            <Button onClick={() => setUploadModalOpen(false)}>Cancelar</Button>
-            <Button kind="primary" onClick={handleConfirmUpload}>
-              Cargar ahora
-            </Button>
-          </>
-        }
-      >
-        <div className="space-y-3 text-[13px]">
-          <div>
-            <label className="block text-[12px] text-[var(--muted)] mb-1">
-              Vínculo laboral (opcional, puedes asociar después)
-            </label>
-            <select
-              value={uploadTargetPay}
-              onChange={(e) => setUploadTargetPay(e.target.value)}
-              className="w-full bg-[var(--bg)] border border-[var(--border)] rounded-[6px] px-2.5 py-1.5"
-            >
-              <option value="">Sin asociar</option>
-              {links.map(({ pay, person }) => (
-                <option key={pay.id} value={pay.id}>
-                  {person?.apellidos} {person?.nombres} · {pay.empresa} · {pay.regimen}
-                </option>
-              ))}
-            </select>
-          </div>
-          <ul className="text-[12px] text-[var(--muted)] list-disc pl-5">
-            {pendingFiles.map((f) => (
-              <li key={f.name}>{f.name}</li>
-            ))}
-          </ul>
-        </div>
-      </Modal>
 
       {/* Associate Worker Modal */}
       <Modal

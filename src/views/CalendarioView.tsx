@@ -1,8 +1,8 @@
 import React, { useMemo, useState } from 'react';
-import { CalendarDays, Download, Plus, RefreshCw } from 'lucide-react';
+import { Cake, CalendarDays, Download, Plus, RefreshCw } from 'lucide-react';
 import { MONTHS } from '../types';
 import { useApp } from '../store';
-import { addAudit, uid } from '../services';
+import { addAudit, getUpcomingBirthdays, uid } from '../services';
 import { exportTemplateV3 } from '../excel';
 import { Button, Modal } from '../components/UI';
 
@@ -116,6 +116,17 @@ export function CalendarioView() {
     return map;
   }, [db, holidays, period, monthIdx]);
 
+  const upcomingBirthdays = useMemo(() => getUpcomingBirthdays(db, new Date(), 3), [db]);
+
+  const monthBirthdays = useMemo(() => {
+    const list: { day: number; names: string[] }[] = [];
+    for (const [d, items] of dayMap.entries()) {
+      const bdays = items.filter((it) => it.kind === 'Cumpleaños').map((it) => it.title);
+      if (bdays.length > 0) list.push({ day: d, names: bdays });
+    }
+    return list.sort((a, b) => a.day - b.day);
+  }, [dayMap]);
+
   const openNewEvent = (day?: number) => {
     if (!period || !opened) {
       alertError('Calendario', 'Selecciona un periodo abierto.');
@@ -215,25 +226,73 @@ export function CalendarioView() {
         </div>
       </div>
 
-      {/* Minimalist Monthly Holiday Summary */}
+      {/* 3-Day Advance Birthday Notification Banner */}
+      {upcomingBirthdays.length > 0 && (
+        <div className="bg-amber-500/10 border border-amber-500/45 rounded-[8px] px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-3 text-[12.5px]">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <Cake className="w-4 h-4 text-amber-400 shrink-0" />
+            <div className="min-w-0">
+              <span className="font-semibold text-amber-300">
+                Aviso de cumpleaños próximos (hasta 3 días):
+              </span>{' '}
+              <span className="text-[var(--text)]">
+                {upcomingBirthdays
+                  .map((b) =>
+                    b.daysLeft === 0
+                      ? `${b.fullName} (HOY ${b.dateLabel})`
+                      : b.daysLeft === 1
+                        ? `${b.fullName} (mañana ${b.dateLabel})`
+                        : `${b.fullName} (en ${b.daysLeft} días · ${b.dateLabel})`
+                  )
+                  .join(' · ')}
+              </span>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Minimalist Monthly Holiday + Birthday Summary & Legend */}
       <div className="bg-[var(--surface)] border border-[var(--border)] rounded-[8px] px-3.5 py-2 flex flex-wrap items-center justify-between gap-3 text-[12.5px]">
-        <div className="flex items-center gap-2">
-          <CalendarDays className="w-4 h-4 text-[var(--primary)] shrink-0" />
-          <span className="font-medium">
-            {holidaysLoading && monthHolidays.length === 0
-              ? 'Sincronizando feriados del mes...'
-              : monthHolidays.length === 0
-                ? 'Este mes no hay feriados'
-                : monthHolidays.length === 1
-                  ? `Este mes hay 1 feriado (${monthHolidays[0].fecha.slice(8, 10)})`
-                  : `Este mes hay ${monthHolidays.length} feriados (${monthHolidays
-                      .map((h) => h.fecha.slice(8, 10))
-                      .join(', ')})`}
+        <div className="flex flex-wrap items-center gap-4">
+          <div className="flex items-center gap-2">
+            <CalendarDays className="w-4 h-4 text-[var(--primary)] shrink-0" />
+            <span className="font-medium">
+              {holidaysLoading && monthHolidays.length === 0
+                ? 'Sincronizando feriados del mes...'
+                : monthHolidays.length === 0
+                  ? 'Sin feriados este mes'
+                  : monthHolidays.length === 1
+                    ? `1 feriado (día ${monthHolidays[0].fecha.slice(8, 10)})`
+                    : `${monthHolidays.length} feriados (${monthHolidays
+                        .map((h) => h.fecha.slice(8, 10))
+                        .join(', ')})`}
+            </span>
+          </div>
+          <div className="flex items-center gap-1.5">
+            <Cake className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+            <span className="font-medium">
+              {monthBirthdays.length === 0
+                ? 'Sin cumpleaños en este mes'
+                : `Cumpleaños del mes: ${monthBirthdays
+                    .map((b) => `${b.day} (${b.names.join(', ')})`)
+                    .join(' · ')}`}
+            </span>
+          </div>
+        </div>
+        <div className="flex flex-wrap items-center gap-3 text-[11.5px] text-[var(--muted)]">
+          <span className="inline-flex items-center gap-1.5">
+            <span className="w-2.5 h-2.5 rounded-[2px] bg-[var(--danger-bg)] border border-[var(--danger)] inline-block" />
+            Feriado (pago doble)
+          </span>
+          <span className="inline-flex items-center gap-1.5 text-amber-400 font-medium">
+            <span className="w-2.5 h-2.5 rounded-[2px] bg-amber-500/25 border border-amber-400 inline-block" />
+            Cumpleaños
+          </span>
+          <span className="inline-flex items-center gap-1.5">
+            <span className="w-2.5 h-2.5 rounded-[2px] bg-[var(--warning-bg)] border border-[var(--warning)] inline-block" />
+            Evento / Justif.
           </span>
         </div>
-        <span className="text-[12px] text-[var(--muted)]">
-          Los feriados laborados se pagan doble
-        </span>
       </div>
 
       <div className="flex-1 min-h-0 grid grid-cols-7 gap-2 bg-[var(--surface)] border border-[var(--border)] rounded-[8px] p-3.5 overflow-auto">
@@ -249,23 +308,39 @@ export function CalendarioView() {
             const hasHoliday = items.some((x) => x.kind === 'Feriado');
             const hasBirthday = items.some((x) => x.kind === 'Cumpleaños');
             const bg = hasHoliday
-              ? 'bg-[var(--danger-bg)] text-[var(--danger)]'
+              ? 'bg-[var(--danger-bg)] border-[var(--border)] text-[var(--danger)]'
               : hasBirthday
-                ? 'bg-[var(--success-bg)] text-[var(--success)]'
+                ? 'bg-amber-500/12 border-amber-500/55 border-l-4 border-l-amber-400 text-[var(--text)]'
                 : items.length > 0
-                  ? 'bg-[var(--warning-bg)] text-[var(--warning)]'
-                  : 'bg-[var(--bg)] text-[var(--text)]';
+                  ? 'bg-[var(--warning-bg)] border-[var(--border)] text-[var(--warning)]'
+                  : 'bg-[var(--bg)] border-[var(--border)] text-[var(--text)]';
             return (
               <button
                 key={day}
                 type="button"
                 onClick={() => setSelectedDay(day)}
-                className={`${bg} border border-[var(--border)] hover:border-[var(--primary)] rounded-[6px] p-2 text-left flex flex-col gap-1 cursor-pointer min-h-[82px] transition-all duration-180`}
+                className={`${bg} border hover:border-[var(--primary)] rounded-[6px] p-2 text-left flex flex-col gap-1 cursor-pointer min-h-[82px] transition-all duration-180`}
               >
-                <span className="font-semibold font-mono tabular-nums text-[12.5px]">{day}</span>
+                <div className="flex items-center justify-between w-full">
+                  <span className="font-semibold font-mono tabular-nums text-[12.5px]">{day}</span>
+                  {hasBirthday && (
+                    <span
+                      title="Cumpleaños"
+                      className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-[4px] bg-amber-500/20 text-amber-300 text-[10px] font-semibold"
+                    >
+                      <Cake className="w-3 h-3" />
+                      <span>Cumple</span>
+                    </span>
+                  )}
+                </div>
                 {items.slice(0, 3).map((it, idx) => (
-                  <span key={idx} className="text-[11px] truncate leading-tight">
-                    {it.kind}: {it.title}
+                  <span
+                    key={idx}
+                    className={`text-[11px] truncate leading-tight ${
+                      it.kind === 'Cumpleaños' ? 'font-semibold text-amber-300' : ''
+                    }`}
+                  >
+                    {it.kind === 'Cumpleaños' ? `🎂 ${it.title}` : `${it.kind}: ${it.title}`}
                   </span>
                 ))}
                 {items.length > 3 && (

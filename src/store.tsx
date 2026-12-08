@@ -1,10 +1,20 @@
 import React, { createContext, useContext, useEffect, useState, useCallback, useRef } from 'react';
-import type { AppDatabase, ModuleName, WorkerSecurityLogEntry } from './types';
+import type {
+  AppDatabase,
+  ModuleName,
+  WorkerLogCategory,
+  WorkerSecurityLogEntry,
+} from './types';
 import { MONTHS } from './types';
 import { createSeedDatabase } from './seed';
 import { syncOfficialHolidays } from './holidays';
 import { uid } from './services';
-import { buildChainedLogEntry, persistVaultLogEntry, readVaultLogs } from './vault';
+import {
+  appendProtectedTxtEntry,
+  buildChainedLogEntry,
+  persistVaultLogEntry,
+  readVaultLogs,
+} from './vault';
 
 const STORAGE_KEY = 'gpi_ercon_web_db_v54';
 const SESSION_UNLOCK_KEY = 'gpi_ercon_session_unlocked_v1';
@@ -112,13 +122,32 @@ interface AppContextValue {
   setUnlocked: (u: boolean) => void;
   holidaysLoading: boolean;
   refreshHolidays: (showFeedback?: boolean) => Promise<void>;
-  authPrompt: { actionLabel: string; onAuthorized: () => void | Promise<void> } | null;
+  authPrompt: {
+    actionLabel: string;
+    onAuthorized: (reason?: string) => void | Promise<void>;
+    options?: {
+      requireReason?: boolean;
+      reasonLabel?: string;
+      reasonPlaceholder?: string;
+    };
+  } | null;
   closeAuthPrompt: () => void;
-  requestWorkerAuth: (actionLabel: string, onAuthorized: () => void | Promise<void>) => void;
+  requestWorkerAuth: (
+    actionLabel: string,
+    onAuthorized: (reason?: string) => void | Promise<void>,
+    options?: {
+      requireReason?: boolean;
+      reasonLabel?: string;
+      reasonPlaceholder?: string;
+    }
+  ) => void;
   recordWorkerLog: (params: {
     accion: string;
     trabajador: string;
     personaId?: string;
+    categoria?: WorkerLogCategory;
+    motivo?: string;
+    empresa?: string;
     detalle: string;
   }) => Promise<WorkerSecurityLogEntry>;
   konamiModalOpen: boolean;
@@ -194,7 +223,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [shortcutsModalOpen, setShortcutsModalOpen] = useState<boolean>(false);
   const [authPrompt, setAuthPrompt] = useState<{
     actionLabel: string;
-    onAuthorized: () => void | Promise<void>;
+    onAuthorized: (reason?: string) => void | Promise<void>;
+    options?: {
+      requireReason?: boolean;
+      reasonLabel?: string;
+      reasonPlaceholder?: string;
+    };
   } | null>(null);
   const [konamiModalOpen, setKonamiModalOpen] = useState<boolean>(false);
   const [unlocked, setUnlockedState] = useState<boolean>(() => {
@@ -333,8 +367,16 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const requestWorkerAuth = useCallback(
-    (actionLabel: string, onAuthorized: () => void | Promise<void>) => {
-      setAuthPrompt({ actionLabel, onAuthorized });
+    (
+      actionLabel: string,
+      onAuthorized: (reason?: string) => void | Promise<void>,
+      options?: {
+        requireReason?: boolean;
+        reasonLabel?: string;
+        reasonPlaceholder?: string;
+      }
+    ) => {
+      setAuthPrompt({ actionLabel, onAuthorized, options });
     },
     []
   );
@@ -346,20 +388,30 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       accion: string;
       trabajador: string;
       personaId?: string;
+      categoria?: WorkerLogCategory;
+      motivo?: string;
+      empresa?: string;
       detalle: string;
     }): Promise<WorkerSecurityLogEntry> => {
       let created!: WorkerSecurityLogEntry;
       const run = logLockRef.current.then(async () => {
+        const now = new Date();
+        const localTs = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(
+          now.getDate()
+        ).padStart(2, '0')} ${String(now.getHours()).padStart(2, '0')}:${String(
+          now.getMinutes()
+        ).padStart(2, '0')}:${String(now.getSeconds()).padStart(2, '0')}`;
         const currentLogs = dbRef.current.workerSecurityLogs || [];
         created = await buildChainedLogEntry(currentLogs, {
           id: uid(),
-          fecha: new Date().toISOString().slice(0, 19).replace('T', ' '),
+          fecha: localTs,
           ...params,
         });
         mutate((d) => {
           d.workerSecurityLogs = [created, ...(d.workerSecurityLogs || [])].slice(0, 2000);
         });
         await persistVaultLogEntry(created);
+        await appendProtectedTxtEntry(created);
       });
       logLockRef.current = run.catch(() => {});
       await run;

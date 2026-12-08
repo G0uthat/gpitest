@@ -436,6 +436,8 @@ export function SueldosView({
             accion: 'Crear vínculo salarial',
             trabajador: fullName,
             personaId: createdPersonId,
+            categoria: 'sueldo',
+            empresa: newForm.empresa.trim(),
             detalle: `${newForm.empresa.trim()} · ${newForm.regimen.trim()} · S/ ${cleanSueldo}`,
           });
           setNewModalOpen(false);
@@ -473,6 +475,22 @@ export function SueldosView({
         ? `${singlePerson.apellidos} ${singlePerson.nombres}`.trim()
         : 'Trabajador';
       const cleanSueldo = moneyStr(editForm.sueldo);
+      const diffs: string[] = [];
+      if (singleSelected.empresa !== editForm.empresa.trim()) {
+        diffs.push(`Empresa: ${singleSelected.empresa} → ${editForm.empresa.trim()}`);
+      }
+      if (singleSelected.regimen !== editForm.regimen.trim()) {
+        diffs.push(`Régimen: ${singleSelected.regimen} → ${editForm.regimen.trim()}`);
+      }
+      if (moneyStr(singleSelected.sueldo || '0') !== cleanSueldo) {
+        diffs.push(`Sueldo: S/ ${moneyStr(singleSelected.sueldo || '0')} → S/ ${cleanSueldo}`);
+      }
+      if ((singleSelected.cargo || '') !== editForm.cargo.trim()) {
+        diffs.push(`Cargo: ${singleSelected.cargo || '—'} → ${editForm.cargo.trim() || '—'}`);
+      }
+      if ((singleSelected.proyecto || '') !== editForm.proyecto.trim()) {
+        diffs.push(`Proyecto: ${singleSelected.proyecto || '—'} → ${editForm.proyecto.trim() || '—'}`);
+      }
 
       requestWorkerAuth(`Editar vínculo de ${fullName}`, async () => {
         mutate((d) => {
@@ -490,7 +508,11 @@ export function SueldosView({
           accion: 'Editar vínculo salarial',
           trabajador: fullName,
           personaId: targetPersonId,
-          detalle: `${editForm.empresa.trim()} · ${editForm.regimen.trim()} · S/ ${cleanSueldo}`,
+          categoria: 'sueldo',
+          empresa: editForm.empresa.trim(),
+          detalle:
+            diffs.join(' · ') ||
+            `${editForm.empresa.trim()} · ${editForm.regimen.trim()} · S/ ${cleanSueldo}`,
         });
         setEditModalOpen(false);
         toast('Vínculo actualizado (importe por validar)');
@@ -516,7 +538,13 @@ export function SueldosView({
     const fullName = singlePerson
       ? `${singlePerson.apellidos} ${singlePerson.nombres}`.trim()
       : 'Trabajador';
+    const prevVal =
+      quickField === 'sueldo'
+        ? `S/ ${moneyStr(singleSelected.sueldo || '0')}`
+        : singleSelected[quickField] || '—';
     const nextVal = quickField === 'sueldo' ? moneyStr(quickValue) : quickValue;
+    const nextDisplay = quickField === 'sueldo' ? `S/ ${nextVal}` : nextVal || '—';
+    const emp = singleSelected.empresa;
 
     requestWorkerAuth(
       `Modificar ${quickField} de ${fullName} (importe pasará a Por revisar)`,
@@ -532,7 +560,9 @@ export function SueldosView({
             accion: `Editar ${quickField} de trabajador`,
             trabajador: fullName,
             personaId: targetPersonId,
-            detalle: `Nuevo ${quickField}: ${nextVal || '—'}`,
+            categoria: 'sueldo',
+            empresa: emp,
+            detalle: `${emp} · ${quickField}: ${prevVal} → ${nextDisplay}`,
           });
           toast('Cambio guardado');
           notify('Cambio guardado. Importe por validar.');
@@ -545,6 +575,9 @@ export function SueldosView({
 
   const handleValidateHistorical = () => {
     if (!singleSelected || !enabled['Validar histórico']) return;
+    const fullName = singlePerson
+      ? `${singlePerson.apellidos} ${singlePerson.nombres}`.trim()
+      : 'Trabajador';
     confirm({
       title: 'Validar importe',
       message: `¿Confirmas el importe histórico de ${formatMoney(singleSelected.monto)} sin recalcular?`,
@@ -554,6 +587,14 @@ export function SueldosView({
             const p = getWritablePay(d, singleSelected.id);
             p.importe_validado = 1;
             addAudit(d, 'Validación manual histórica', p.id);
+          });
+          void recordWorkerLog({
+            accion: 'Validar importe histórico',
+            trabajador: fullName,
+            personaId: singleSelected.persona,
+            categoria: 'sueldo',
+            empresa: singleSelected.empresa,
+            detalle: `${singleSelected.empresa} (${singleSelected.regimen}) · Neto: ${formatMoney(singleSelected.monto)}`,
           });
           toast('Importe histórico validado');
         } catch (err) {
@@ -649,9 +690,10 @@ export function SueldosView({
 
   const confirmMarkPaid = () => {
     if (!enabled['Marcar pagado']) return;
+    const targets = [...selectedPayRows];
     try {
       mutate((d) => {
-        for (const row of selectedPayRows) {
+        for (const row of targets) {
           const p = getWritablePay(d, row.id);
           if (p.periodo !== pid || !p.importe_validado || p.monto === '') {
             throw new Error('Todos los importes seleccionados deben estar validados');
@@ -663,6 +705,18 @@ export function SueldosView({
           addAudit(d, 'Pago confirmado', p.id);
         }
       });
+      for (const row of targets) {
+        const per = db.people.find((x) => x.id === row.persona);
+        const fullName = per ? `${per.apellidos} ${per.nombres}`.trim() : row.persona;
+        void recordWorkerLog({
+          accion: 'Confirmar pago de sueldo',
+          trabajador: fullName,
+          personaId: row.persona,
+          categoria: 'sueldo',
+          empresa: row.empresa,
+          detalle: `${row.empresa} (${row.regimen}) · Pagado: ${formatMoney(row.monto)}${payReceiptDraft ? ' · Con comprobante adjunto' : ''}`,
+        });
+      }
       setPayConfirmOpen(false);
       setPayReceiptDraft(null);
       toast('Pago marcado (no realiza transferencias)');
@@ -699,6 +753,17 @@ export function SueldosView({
           note: adelantoForm.nota.trim(),
         });
       });
+      const fullName = singlePerson
+        ? `${singlePerson.apellidos} ${singlePerson.nombres}`.trim()
+        : singleSelected.persona;
+      void recordWorkerLog({
+        accion: 'Registrar adelanto de sueldo',
+        trabajador: fullName,
+        personaId: singleSelected.persona,
+        categoria: 'sueldo',
+        empresa: singleSelected.empresa,
+        detalle: `${adelantoForm.fecha.trim()} · ${adelantoForm.concepto.trim() || 'Adelanto'} · S/ ${moneyStr(adelantoForm.monto)}${adelantoForm.nota.trim() ? ` · Nota: ${adelantoForm.nota.trim()}` : ''}`,
+      });
       setAdelantoOpen(false);
       toast('Adelanto registrado. Recuerda recalcular el pago para actualizar el neto.');
     } catch (err) {
@@ -708,6 +773,9 @@ export function SueldosView({
 
   const handleReopenPay = () => {
     if (!singleSelected || !enabled['Reabrir pago']) return;
+    const fullName = singlePerson
+      ? `${singlePerson.apellidos} ${singlePerson.nombres}`.trim()
+      : singleSelected.persona;
     confirm({
       title: 'Reabrir pago',
       message: '¿Cambiar estado de pago a Pendiente?',
@@ -719,6 +787,14 @@ export function SueldosView({
               p.estado = 'Pendiente';
               addAudit(d, 'Reabrir pago', p.id);
             }
+          });
+          void recordWorkerLog({
+            accion: 'Reabrir pago confirmado',
+            trabajador: fullName,
+            personaId: singleSelected.persona,
+            categoria: 'sueldo',
+            empresa: singleSelected.empresa,
+            detalle: `${singleSelected.empresa} (${singleSelected.regimen}) · PAGADO → Pendiente`,
           });
           toast('Pago reabierto');
         } catch (err) {
@@ -733,13 +809,18 @@ export function SueldosView({
     const targets = [...selectedPayRows];
     requestWorkerAuth(
       `Retirar ${targets.length} vínculo(s) salarial(es) a Papelera`,
-      async () => {
+      async (reason) => {
         try {
           const removed: { table: 'pagos'; id: string }[] = [];
           mutate((d) => {
             for (const row of targets) {
               deleteOrRestoreItem(d, 'pagos', row.id, false);
               removed.push({ table: 'pagos', id: row.id });
+              addAudit(
+                d,
+                'Retirar vínculo salarial',
+                `${row.empresa} (${row.regimen})${reason ? ` · Motivo: ${reason}` : ''}`
+              );
             }
           });
           for (const row of targets) {
@@ -749,15 +830,23 @@ export function SueldosView({
               accion: 'Retirar vínculo salarial',
               trabajador: fullName,
               personaId: row.persona,
+              categoria: 'sueldo',
+              empresa: row.empresa,
+              motivo: reason || '',
               detalle: `${row.empresa} · ${row.regimen} · S/ ${row.sueldo || '0.00'}`,
             });
           }
           setRecentTrash(removed);
           setSelectedIds([]);
-          toast('Enviado a Papelera');
+          toast('Enviado a Papelera y motivo registrado');
         } catch (err) {
           alertError('No se pudo retirar', err);
         }
+      },
+      {
+        requireReason: true,
+        reasonLabel: '¿Por qué retiras este pago / vínculo salarial?',
+        reasonPlaceholder: 'Ej: Término de contrato, cambio de empresa, vínculo duplicado...',
       }
     );
   };

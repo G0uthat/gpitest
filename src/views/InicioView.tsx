@@ -1,7 +1,7 @@
-import React, { useState } from 'react';
-import { ArrowRight, Download, FileScan, Upload } from 'lucide-react';
+import React, { useMemo, useState } from 'react';
+import { ArrowRight, Cake, Download, FileScan, Upload } from 'lucide-react';
 import { useApp } from '../store';
-import { addAudit, computeMonthOverview, computeStages } from '../services';
+import { addAudit, computeMonthOverview, computeStages, getUpcomingBirthdays } from '../services';
 import { formatMoney } from '../motor';
 import { exportTemplateV3 } from '../excel';
 import { Button, Modal, StatusBadge } from '../components/UI';
@@ -36,6 +36,7 @@ export function InicioView({
   const data = computeMonthOverview(db, pid, company);
   const fullData = computeMonthOverview(db, pid, 'Todas');
   const stageStates = computeStages(data);
+  const upcomingBirthdays = useMemo(() => getUpcomingBirthdays(db, new Date(), 3), [db]);
 
   const navigateWithSelection = (
     targetModule: 'Sueldos' | 'Asistencia' | 'Lectura de documentos' | 'Reportes',
@@ -313,6 +314,34 @@ export function InicioView({
           <ArrowRight className="w-3.5 h-3.5" />
         </Button>
       </div>
+
+      {/* 3-Day Advance Birthday Alert */}
+      {upcomingBirthdays.length > 0 && (
+        <div className="bg-amber-500/10 border border-amber-500/40 rounded-[8px] px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3 min-w-0">
+            <Cake className="w-5 h-5 text-amber-400 shrink-0" />
+            <div className="min-w-0">
+              <div className="text-[12.5px] font-semibold text-amber-300">
+                Recordatorio de cumpleaños (próximos 3 días)
+              </div>
+              <div className="text-[13px] text-[var(--text)] mt-0.5">
+                {upcomingBirthdays
+                  .map((b) =>
+                    b.daysLeft === 0
+                      ? `${b.fullName} cumple años HOY (${b.dateLabel})`
+                      : b.daysLeft === 1
+                        ? `${b.fullName} cumple años mañana (${b.dateLabel})`
+                        : `${b.fullName} cumple años en ${b.daysLeft} días (${b.dateLabel})`
+                  )
+                  .join(' · ')}
+              </div>
+            </div>
+          </div>
+          <Button size="sm" onClick={() => setModule('Calendario de oficina')}>
+            Ver calendario
+          </Button>
+        </div>
+      )}
 
       {/* Metrics Strip */}
       <div className="bg-[var(--surface)] border border-[var(--border)] rounded-[8px] grid grid-cols-1 sm:grid-cols-3 divide-y sm:divide-y-0 sm:divide-x divide-[var(--border)]">

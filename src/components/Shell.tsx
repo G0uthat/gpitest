@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Calendar,
+  Cake,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
@@ -35,6 +36,7 @@ import {
   computeMonthOverview,
   deleteOrRestoreItem,
   deleteYearFolder,
+  getUpcomingBirthdays,
   purgeItem,
 } from '../services';
 import { Button, Modal, StatusBadge } from './UI';
@@ -156,11 +158,47 @@ export function Shell({ children }: { children: React.ReactNode }) {
   const yearMonths = activePeriods.filter((p) => p.anio === year);
 
   const overview = useMemo(() => computeMonthOverview(db, pid, company), [db, pid, company]);
+  const upcomingBirthdays = useMemo(() => getUpcomingBirthdays(db, new Date(), 3), [db]);
+
+  useEffect(() => {
+    if (upcomingBirthdays.length === 0) return;
+    const now = new Date();
+    const dayKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(
+      now.getDate()
+    ).padStart(2, '0')}`;
+    const storageKey = `gpi_bday_alert_${dayKey}`;
+    try {
+      if (sessionStorage.getItem(storageKey)) return;
+      sessionStorage.setItem(storageKey, '1');
+    } catch {
+      // Ignore storage error
+    }
+    const summary = upcomingBirthdays
+      .slice(0, 3)
+      .map((b) =>
+        b.daysLeft === 0
+          ? `${b.fullName} (HOY)`
+          : b.daysLeft === 1
+            ? `${b.fullName} (mañana)`
+            : `${b.fullName} (en ${b.daysLeft} días)`
+      )
+      .join(' · ');
+    const msg = `Cumpleaños próximo(s): ${summary}`;
+    toast(msg);
+    if (typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'granted') {
+      try {
+        new Notification('Cumpleaños próximo · GPI & ERCON', { body: msg });
+      } catch {
+        // Ignore browser notification denial
+      }
+    }
+  }, [upcomingBirthdays, toast]);
 
   const badgeCount = (name: ModuleName): number => {
     if (name === 'Sueldos') return overview.invalid.length;
     if (name === 'Asistencia') return overview.attendancePending.length;
     if (name === 'Lectura de documentos') return overview.documentsPending.length;
+    if (name === 'Calendario de oficina') return upcomingBirthdays.length;
     return 0;
   };
 
@@ -350,8 +388,18 @@ export function Shell({ children }: { children: React.ReactNode }) {
                         {!collapsed && <span className="truncate">{item.label}</span>}
                       </span>
                       {!collapsed && count > 0 && (
-                        <span className="font-mono tabular-nums text-[11px] text-[var(--warning)] font-semibold shrink-0">
-                          {count}
+                        <span
+                          className={`inline-flex items-center gap-1 font-mono tabular-nums text-[11px] font-semibold shrink-0 ${
+                            item.name === 'Calendario de oficina' ? 'text-amber-400' : 'text-[var(--warning)]'
+                          }`}
+                          title={
+                            item.name === 'Calendario de oficina'
+                              ? 'Cumpleaños en los próximos 3 días'
+                              : undefined
+                          }
+                        >
+                          {item.name === 'Calendario de oficina' && <Cake className="w-3 h-3" />}
+                          <span>{count}</span>
                         </span>
                       )}
                     </button>

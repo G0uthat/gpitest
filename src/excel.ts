@@ -25,7 +25,7 @@ function norm(v: unknown): string {
 
 function normLoose(v: unknown): string {
   return norm(v)
-    .replace(/[.,;:/\\|_-]+/g, ' ')
+    .replace(/[.,;:/\\|_()[\]-]+/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
 }
@@ -786,7 +786,7 @@ function scanRowColumns(row: unknown[]) {
       colMap.firstName = c;
     } else if (/^(fecha y hora|fecha hora|fechahora|timestamp|datetime|marca de tiempo)$/.test(h)) {
       colMap.datetime = c;
-    } else if (/^(fecha|dia|date|jornada)$/.test(h)) {
+    } else if (/^(fecha|fecha dd mm aaaa|dia|date|jornada)$/.test(h)) {
       if (colMap.date === undefined) colMap.date = c;
     } else if (
       /^(marcaciones|marcas|horas|horarios|asistencia|asistio|vino|presencia|registros|timbradas|tareo)$/.test(
@@ -795,8 +795,10 @@ function scanRowColumns(row: unknown[]) {
     ) {
       colMap.marks = c;
     } else if (
-      /^(entrada|salida|ingreso|egreso|hora|marcacion|check in|check out|in|out)(\s*\d+)?$/.test(h) ||
-      /^(hora\s*(de\s*)?(entrada|salida|ingreso|egreso|inicio|fin|almuerzo|refrigerio)(\s*\d+)?)$/.test(
+      /^(entrada|salida|ingreso|egreso|hora|marcacion|check in|check out|in|out|inicio almuerzo|fin almuerzo|salida almuerzo|retorno almuerzo)(\s*\d+)?$/.test(
+        h
+      ) ||
+      /^(hora\s*(de\s*)?(entrada|salida|ingreso|egreso|inicio|fin|salida almuerzo|retorno almuerzo|almuerzo|refrigerio)(\s*\d+)?)$/.test(
         h
       )
     ) {
@@ -813,8 +815,8 @@ function scanRowColumns(row: unknown[]) {
       colMap.overnight = c;
     } else if (/^(aprobado|validado|revisado)$/.test(h)) {
       colMap.approved = c;
-    } else if (/^(nota|observacion|observaciones|detalle|comentario)$/.test(h)) {
-      colMap.note = c;
+    } else if (/^(nota|observacion|observaciones|detalle|comentario|origen qr)$/.test(h)) {
+      if (colMap.note === undefined) colMap.note = c;
     }
 
     const dayCol = parseDayHeaderCell(rawCell, c);
@@ -1123,7 +1125,7 @@ export function parseAttendanceWorkbook(
   };
 
   for (const sheetName of candidateSheets) {
-    if (['Guia', 'Periodo', 'Personal', 'Vinculos', 'Justificaciones', 'Calendario', 'Liquidacion', 'Leeme', 'Asistencia_Resumen'].includes(sheetName)) {
+    if (['Guia', 'Periodo', 'Personal', 'Vinculos', 'Justificaciones', 'Calendario', 'Liquidacion', 'Leeme', 'Asistencia_Resumen', 'Catalogo_Personal', 'Guia_QR_Dueno'].includes(sheetName)) {
       continue;
     }
     const ws = wb.Sheets[sheetName];
@@ -1950,7 +1952,7 @@ function collectOriginalWorkerNotes(
   entries: { workerHint: string; note: string }[];
 } {
   const entries: { workerHint: string; note: string }[] = [];
-  const reserved = new Set([mainSheetName, 'Guia', 'Periodo', 'Personal', 'Vinculos', 'Justificaciones', 'Calendario', 'Liquidacion', 'Leeme', 'Asistencia_Marcas', 'Asistencia_Resumen']);
+  const reserved = new Set([mainSheetName, 'Guia', 'Periodo', 'Personal', 'Vinculos', 'Justificaciones', 'Calendario', 'Liquidacion', 'Leeme', 'Asistencia_Marcas', 'Asistencia_Resumen', 'Catalogo_Personal', 'Guia_QR_Dueno']);
   for (const name of wb.SheetNames) {
     if (reserved.has(name) || isLikelyAttendanceSheetName(name)) continue;
     if ((sheetImages.get(name)?.length ?? 0) > 0) continue;
@@ -3158,6 +3160,8 @@ export async function scanWorkbookSchedulesAsync(
     'Liquidacion',
     'Leeme',
     'Asistencia_Resumen',
+    'Catalogo_Personal',
+    'Guia_QR_Dueno',
   ]);
 
   let mainPayrollSheetName = wb.SheetNames.includes('Noviembre') ? 'Noviembre' : '';
@@ -4566,4 +4570,97 @@ export function exportFlatWorkbook(
   }
   return sheetsData.length;
 }
+
+export function exportDriveQrAttendanceTemplate(db: AppDatabase, pid: number) {
+  const period = db.periods.find((p) => p.id === pid && !p.eliminado);
+  const periodLabel = period ? `${period.mes} ${period.anio}` : 'Sin periodo';
+  const monthIdx = period ? MONTHS.indexOf(period.mes as (typeof MONTHS)[number]) + 1 : 1;
+  const sampleDate = period
+    ? `02/${String(Math.max(1, monthIdx)).padStart(2, '0')}/${period.anio}`
+    : '02/11/2026';
+
+  const wb = XLSX.utils.book_new();
+
+  // Sheet 1: Marcaciones_QR (Canónica para Google Sheets, Drive Excel y App QR)
+  const pays = period
+    ? db.pays.filter((p) => p.periodo === pid && !p.eliminado)
+    : [];
+  const samplePay = pays[0];
+  const samplePerson = samplePay
+    ? db.people.find((per) => per.id === samplePay.persona)
+    : db.people[0];
+
+  const qrHeaders = [
+    'DNI',
+    'Trabajador',
+    'Empresa',
+    'Regimen',
+    'Fecha (DD/MM/AAAA)',
+    'Hora Entrada',
+    'Inicio Almuerzo',
+    'Fin Almuerzo',
+    'Hora Salida',
+    'Estado',
+    'Origen_QR',
+    'Observacion',
+  ];
+  const qrRows: unknown[][] = [qrHeaders];
+  if (samplePerson) {
+    qrRows.push([
+      samplePerson.dni || '00000000',
+      `${samplePerson.apellidos} ${samplePerson.nombres}`.trim(),
+      samplePay?.empresa || 'GPI',
+      samplePay?.regimen || 'Planilla',
+      sampleDate,
+      '08:00',
+      '13:00',
+      '14:00',
+      '17:00',
+      'Marcado',
+      'QR_OFICINA',
+      'Fila de ejemplo (puedes reemplazarla o seguir debajo)',
+    ]);
+  }
+  const wsQr = XLSX.utils.aoa_to_sheet(qrRows);
+  wsQr['!cols'] = qrHeaders.map((h) => ({ wch: Math.max(14, h.length + 5) }));
+  XLSX.utils.book_append_sheet(wb, wsQr, 'Marcaciones_QR');
+
+  // Sheet 2: Catalogo_Personal (Referencia para BUSCARV en Google Sheets o validación QR)
+  const catHeaders = ['DNI', 'Trabajador', 'Empresa', 'Regimen', 'Estado_Laboral'];
+  const catRows: unknown[][] = [catHeaders];
+  const seenKeys = new Set<string>();
+  for (const r of pays) {
+    const per = db.people.find((x) => x.id === r.persona);
+    if (!per) continue;
+    const key = `${per.dni}::${r.empresa}::${r.regimen}`;
+    if (seenKeys.has(key)) continue;
+    seenKeys.add(key);
+    catRows.push([
+      per.dni || '',
+      `${per.apellidos} ${per.nombres}`.trim(),
+      r.empresa,
+      r.regimen,
+      r.estado_laboral || 'Activo',
+    ]);
+  }
+  const wsCat = XLSX.utils.aoa_to_sheet(catRows);
+  wsCat['!cols'] = catHeaders.map((h) => ({ wch: Math.max(16, h.length + 6) }));
+  XLSX.utils.book_append_sheet(wb, wsCat, 'Catalogo_Personal');
+
+  // Sheet 3: Guia_QR_Dueno
+  const guiaRows = [
+    ['PLANTILLA CANÓNICA DRIVE / SHEETS / QR DE OFICINA', periodLabel],
+    ['1. Sube este Excel a Google Drive o ábrelo como Hoja de cálculo de Google (Google Sheets).'],
+    ['2. La app QR de oficina solo debe agregar filas en la pestaña "Marcaciones_QR" con formato de fecha DD/MM/AAAA y horas HH:MM (24h).'],
+    ['3. Valores válidos en Estado: Marcado, Inasistencia, Descanso, Permiso, Campo, Viaje.'],
+    ['4. La app administrativa entiende directamente la pestaña "Marcaciones_QR" al importar este archivo o al conectar su URL CSV / Apps Script en código (sin servidor).'],
+    ['5. Mantén siempre la fila 1 de encabezados sin celdas combinadas para evitar errores al sincronizar con la app del dueño.'],
+  ];
+  const wsGuia = XLSX.utils.aoa_to_sheet(guiaRows);
+  wsGuia['!cols'] = [{ wch: 95 }, { wch: 24 }];
+  XLSX.utils.book_append_sheet(wb, wsGuia, 'Guia_QR_Dueno');
+
+  XLSX.writeFile(wb, `Plantilla_Asistencia_Drive_QR.xlsx`);
+}
+
 

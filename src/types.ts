@@ -85,12 +85,23 @@ export interface WorkerDocumentMeta {
   almacen: 'pc_hidden' | 'indexeddb';
 }
 
+export type WorkerLogCategory =
+  | 'personal'
+  | 'sueldo'
+  | 'asistencia'
+  | 'documento'
+  | 'seguridad'
+  | 'sistema';
+
 export interface WorkerSecurityLogEntry {
   id: string;
   fecha: string;
   accion: string;
   trabajador: string;
   personaId?: string;
+  categoria?: WorkerLogCategory;
+  motivo?: string;
+  empresa?: string;
   detalle: string;
   hashPrev: string;
   hash: string;
