@@ -23,7 +23,7 @@ import {
   readProtectedTxtEntries,
   verifyLogChain,
 } from '../vault';
-import { Button, StatusBadge } from '../components/UI';
+import { Button, PageHelpButton, StatusBadge } from '../components/UI';
 
 type CategoryFilter = 'Todas' | WorkerLogCategory;
 
@@ -273,16 +273,19 @@ export function ReportesView({
       {/* Header & Executive Export Actions */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-[20px] font-semibold tracking-tight flex items-center gap-2">
-            <FileSpreadsheet className="w-5 h-5 text-[var(--primary)]" />
-            <span>Reportes y bitácora protegida (.gpitxt)</span>
-          </h1>
+          <div className="flex items-center gap-2">
+            <h1 className="text-[20px] font-semibold tracking-tight flex items-center gap-2">
+              <FileSpreadsheet className="w-5 h-5 text-[var(--primary)]" />
+              <span>Reportes y bitácora protegida (.gpitxt)</span>
+            </h1>
+            <PageHelpButton moduleName="Reportes" />
+          </div>
           <p className="text-[12.5px] text-[var(--muted)]">
             Fecha, hora, intentos de contraseña incorrecta y cambios específicos leídos desde la bitácora protegida de la aplicación.
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div data-tour="reportes-header" className="flex flex-wrap items-center gap-2">
           <Button disabled={!overview.period} onClick={onOpenExport}>
             <Download className="w-3.5 h-3.5" />
             <span>Exportar plano</span>
@@ -307,7 +310,7 @@ export function ReportesView({
       </div>
 
       {/* Period Summary + TXT Protection Status Cards */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+      <div data-tour="reportes-cards" className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
         <div className="bg-[var(--surface)] border border-[var(--border)] rounded-[8px] px-3.5 py-2.5">
           <div className="text-[11.5px] text-[var(--muted)]">
             Total nómina ({overview.period ? `${overview.period.mes} ${overview.period.anio}` : 'Sin mes'})
@@ -367,7 +370,10 @@ export function ReportesView({
       </div>
 
       {/* Filters Toolbar (Existing + Augmented Filters) */}
-      <div className="bg-[var(--surface)] border border-[var(--border)] rounded-[8px] px-3 py-2.5 flex flex-wrap items-center gap-2 text-[12.5px]">
+      <div
+        data-tour="reportes-filters"
+        className="bg-[var(--surface)] border border-[var(--border)] rounded-[8px] px-3 py-2.5 flex flex-wrap items-center gap-2 text-[12.5px]"
+      >
         <div className="relative flex-1 min-w-[210px]">
           <Search className="w-3.5 h-3.5 text-[var(--muted)] absolute left-2.5 top-1/2 -translate-y-1/2" />
           <input
@@ -449,7 +455,10 @@ export function ReportesView({
       </div>
 
       {/* Main Chronological Ledger Table */}
-      <div className="flex-1 min-h-0 bg-[var(--surface)] border border-[var(--border)] rounded-[8px] overflow-auto">
+      <div
+        data-tour="reportes-table"
+        className="flex-1 min-h-0 bg-[var(--surface)] border border-[var(--border)] rounded-[8px] overflow-auto"
+      >
         <table className="w-full text-left border-collapse text-[12.5px]">
           <thead className="sticky top-0 bg-[var(--surface-subtle)] border-b border-[var(--border)]">
             <tr className="text-[11.5px] font-semibold text-[var(--muted)]">

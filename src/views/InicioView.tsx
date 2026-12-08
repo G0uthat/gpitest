@@ -4,7 +4,7 @@ import { useApp } from '../store';
 import { addAudit, computeMonthOverview, computeStages, getUpcomingBirthdays } from '../services';
 import { formatMoney } from '../motor';
 import { exportTemplateV3 } from '../excel';
-import { Button, Modal, StatusBadge } from '../components/UI';
+import { Button, Modal, PageHelpButton, StatusBadge } from '../components/UI';
 import { CompanyLogo } from '../components/CompanyLogo';
 
 export function InicioView({
@@ -252,7 +252,10 @@ export function InicioView({
       {/* Page Title & Primary Actions */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-[20px] font-semibold tracking-tight">Inicio</h1>
+          <div className="flex items-center gap-2">
+            <h1 className="text-[20px] font-semibold tracking-tight">Inicio</h1>
+            <PageHelpButton moduleName="Inicio" />
+          </div>
           <p className="text-[12.5px] text-[var(--muted)] mt-0.5">
             {data.period
               ? `${data.period.mes} ${data.period.anio} · ${
@@ -262,7 +265,7 @@ export function InicioView({
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div data-tour="inicio-actions" className="flex flex-wrap items-center gap-2">
           <Button disabled={!data.period || data.closed} onClick={onOpenOcr}>
             <FileScan className="w-3.5 h-3.5" />
             <span>Leer asistencia (OCR)</span>
@@ -396,7 +399,7 @@ export function InicioView({
       </section>
 
       {/* Two-Column Pendientes + Resumen */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+      <div data-tour="inicio-summary" className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
         <section className="lg:col-span-6">
           <h2 className="text-[15px] font-semibold mb-2.5">Pendientes del periodo</h2>
           <div className="bg-[var(--surface)] border border-[var(--border)] rounded-[8px] divide-y divide-[var(--border)]">

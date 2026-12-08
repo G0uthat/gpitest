@@ -4,7 +4,7 @@ import { MONTHS } from '../types';
 import { useApp } from '../store';
 import { addAudit, getUpcomingBirthdays, uid } from '../services';
 import { exportTemplateV3 } from '../excel';
-import { Button, Modal } from '../components/UI';
+import { Button, Modal, PageHelpButton } from '../components/UI';
 
 function calendarWeeks(year: number, monthIdx1Based: number): (number | null)[][] {
   const first = new Date(year, monthIdx1Based - 1, 1);
@@ -181,7 +181,10 @@ export function CalendarioView() {
   if (!period || monthIdx <= 0) {
     return (
       <div className="space-y-3">
-        <h1 className="text-[20px] font-semibold tracking-tight">Calendario de oficina</h1>
+        <div className="flex items-center gap-2">
+          <h1 className="text-[20px] font-semibold tracking-tight">Calendario de oficina</h1>
+          <PageHelpButton moduleName="Calendario de oficina" />
+        </div>
         <p className="text-[var(--muted)]">Selecciona una carpeta de mes.</p>
       </div>
     );
@@ -193,12 +196,15 @@ export function CalendarioView() {
     <div className="flex flex-col h-full min-h-0 gap-3">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-[20px] font-semibold tracking-tight">Calendario de oficina</h1>
+          <div className="flex items-center gap-2">
+            <h1 className="text-[20px] font-semibold tracking-tight">Calendario de oficina</h1>
+            <PageHelpButton moduleName="Calendario de oficina" />
+          </div>
           <p className="text-[12.5px] text-[var(--muted)]">
             {period.mes} {period.anio} · Feriados oficiales, cumpleaños y eventos.
           </p>
         </div>
-        <div className="flex flex-wrap gap-2">
+        <div data-tour="calendario-actions" className="flex flex-wrap gap-2">
           <Button
             disabled={holidaysLoading}
             onClick={() => void refreshHolidays(true)}
@@ -228,7 +234,10 @@ export function CalendarioView() {
 
       {/* 3-Day Advance Birthday Notification Banner */}
       {upcomingBirthdays.length > 0 && (
-        <div className="bg-amber-500/10 border border-amber-500/45 rounded-[8px] px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-3 text-[12.5px]">
+        <div
+          data-tour="calendario-birthdays"
+          className="bg-amber-500/10 border border-amber-500/45 rounded-[8px] px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-3 text-[12.5px]"
+        >
           <div className="flex items-center gap-2.5 min-w-0">
             <Cake className="w-4 h-4 text-amber-400 shrink-0" />
             <div className="min-w-0">
@@ -252,7 +261,10 @@ export function CalendarioView() {
       )}
 
       {/* Minimalist Monthly Holiday + Birthday Summary & Legend */}
-      <div className="bg-[var(--surface)] border border-[var(--border)] rounded-[8px] px-3.5 py-2 flex flex-wrap items-center justify-between gap-3 text-[12.5px]">
+      <div
+        data-tour="calendario-legend"
+        className="bg-[var(--surface)] border border-[var(--border)] rounded-[8px] px-3.5 py-2 flex flex-wrap items-center justify-between gap-3 text-[12.5px]"
+      >
         <div className="flex flex-wrap items-center gap-4">
           <div className="flex items-center gap-2">
             <CalendarDays className="w-4 h-4 text-[var(--primary)] shrink-0" />
@@ -295,7 +307,10 @@ export function CalendarioView() {
         </div>
       </div>
 
-      <div className="flex-1 min-h-0 grid grid-cols-7 gap-2 bg-[var(--surface)] border border-[var(--border)] rounded-[8px] p-3.5 overflow-auto">
+      <div
+        data-tour="calendario-grid"
+        className="flex-1 min-h-0 grid grid-cols-7 gap-2 bg-[var(--surface)] border border-[var(--border)] rounded-[8px] p-3.5 overflow-auto"
+      >
         {['Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb', 'Dom'].map((d) => (
           <div key={d} className="text-center text-[11.5px] font-semibold text-[var(--muted)] py-1">
             {d}

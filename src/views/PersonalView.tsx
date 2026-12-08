@@ -44,7 +44,7 @@ import {
   saveProtectedFile,
   sha256HexBytes,
 } from '../vault';
-import { Button, Modal, StatusBadge } from '../components/UI';
+import { Button, Modal, PageHelpButton, StatusBadge } from '../components/UI';
 import { CompanyLogo, KNOWN_COMPANIES } from '../components/CompanyLogo';
 
 type ProfileTab =
@@ -1337,7 +1337,10 @@ export function PersonalView({
       {/* Header Row */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-[20px] font-semibold tracking-tight">Personal</h1>
+          <div className="flex items-center gap-2">
+            <h1 className="text-[20px] font-semibold tracking-tight">Personal</h1>
+            <PageHelpButton moduleName="Personal" />
+          </div>
           <p className="text-[12.5px] text-[var(--muted)]">
             Fichas permanentes, fotos, Planilla / RH y documentos protegidos por contraseña.
           </p>
@@ -1418,7 +1421,10 @@ export function PersonalView({
       </div>
 
       {/* Main Content Area: Cards / Names / Table */}
-      <div className="flex-1 min-h-0 bg-[var(--surface)] border border-[var(--border)] rounded-[8px] overflow-auto">
+      <div
+        data-tour="personal-list"
+        className="flex-1 min-h-0 bg-[var(--surface)] border border-[var(--border)] rounded-[8px] overflow-auto"
+      >
         {peopleList.length === 0 ? (
           <div className="p-10 text-center text-[var(--muted)] text-[13px]">
             No hay trabajadores que coincidan con la búsqueda.

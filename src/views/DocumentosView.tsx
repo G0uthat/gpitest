@@ -12,7 +12,7 @@ import {
 } from '../services';
 import { extractTimeMarks, minutos } from '../motor';
 import { parseAttendanceText, scanDocumentImage } from '../ocr';
-import { Button, Modal, StatusBadge } from '../components/UI';
+import { Button, Modal, PageHelpButton, StatusBadge } from '../components/UI';
 
 export function DocumentosView({
   externalDocId,
@@ -376,7 +376,10 @@ export function DocumentosView({
     <div className="flex flex-col h-full min-h-0 gap-3">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-[20px] font-semibold tracking-tight">Lectura de documentos</h1>
+          <div className="flex items-center gap-2">
+            <h1 className="text-[20px] font-semibold tracking-tight">Lectura de documentos</h1>
+            <PageHelpButton moduleName="Lectura de documentos" />
+          </div>
           <p className="text-[12.5px] text-[var(--muted)]">
             La subida de documentos (legajo y capturas OCR) se realiza dentro de la ficha de cada trabajador. Aquí puedes revisar y aprobar documentos ya cargados.
           </p>
@@ -424,7 +427,10 @@ export function DocumentosView({
       </div>
 
       {/* Documents Table with Inline Actions */}
-      <div className="flex-1 min-h-0 bg-[var(--surface)] border border-[var(--border)] rounded-[8px] overflow-auto">
+      <div
+        data-tour="docs-table"
+        className="flex-1 min-h-0 bg-[var(--surface)] border border-[var(--border)] rounded-[8px] overflow-auto"
+      >
         {docsList.length === 0 ? (
           <div className="p-8 text-center text-[var(--muted)] text-[13px] space-y-2">
             <div>No hay documentos cargados en este mes.</div>

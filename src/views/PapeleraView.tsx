@@ -7,7 +7,7 @@ import {
   purgeItem,
   type TrashTable,
 } from '../services';
-import { Button } from '../components/UI';
+import { Button, PageHelpButton } from '../components/UI';
 
 interface TrashRow {
   key: string;
@@ -216,9 +216,12 @@ export function PapeleraView() {
 
   return (
     <div className="flex flex-col h-full min-h-0 gap-3">
-      <div className="flex flex-wrap items-center justify-between gap-3">
+      <div data-tour="papelera-header" className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-[20px] font-semibold tracking-tight">Papelera</h1>
+          <div className="flex items-center gap-2">
+            <h1 className="text-[20px] font-semibold tracking-tight">Papelera</h1>
+            <PageHelpButton moduleName="Papelera" />
+          </div>
           <p className="text-[12.5px] text-[var(--muted)]">
             Registros retirados de todos los periodos. Puedes recuperarlos o eliminarlos definitivamente.
           </p>
@@ -239,7 +242,10 @@ export function PapeleraView() {
         </div>
       </div>
 
-      <div className="flex-1 min-h-0 bg-[var(--surface)] border border-[var(--border)] rounded-[8px] overflow-auto">
+      <div
+        data-tour="papelera-table"
+        className="flex-1 min-h-0 bg-[var(--surface)] border border-[var(--border)] rounded-[8px] overflow-auto"
+      >
         {entries.length === 0 ? (
           <p className="p-8 text-center text-[var(--muted)]">
             La Papelera está vacía. Los registros retirados aparecerán aquí.

@@ -11,7 +11,7 @@ import {
 } from '../services';
 import { hashPassword, verifyPassword } from '../security';
 import { createSeedDatabase } from '../seed';
-import { Button, Modal } from '../components/UI';
+import { Button, Modal, PageHelpButton } from '../components/UI';
 
 export function ConfiguracionView() {
   const {
@@ -320,14 +320,20 @@ export function ConfiguracionView() {
   return (
     <div data-tour="config-panel" className="space-y-5 pb-8 max-w-4xl">
       <div>
-        <h1 className="text-[20px] font-semibold tracking-tight">Configuración</h1>
+        <div className="flex items-center gap-2">
+          <h1 className="text-[20px] font-semibold tracking-tight">Configuración</h1>
+          <PageHelpButton moduleName="Configuración" />
+        </div>
         <p className="text-[12.5px] text-[var(--muted)]">
           Apariencia, administración del periodo y respaldos locales.
         </p>
       </div>
 
       {/* Apariencia */}
-      <div className="bg-[var(--surface)] border border-[var(--border)] rounded-[8px] p-4 space-y-3">
+      <div
+        data-tour="config-appearance"
+        className="bg-[var(--surface)] border border-[var(--border)] rounded-[8px] p-4 space-y-3"
+      >
         <div className="font-semibold text-[14px]">Apariencia</div>
         <div className="grid grid-cols-2 gap-2 max-w-xs bg-[var(--surface-subtle)] p-1 rounded-[6px]">
           {(
@@ -369,7 +375,10 @@ export function ConfiguracionView() {
       </div>
 
       {/* Period & Backup Controls */}
-      <div className="bg-[var(--surface)] border border-[var(--border)] rounded-[8px] p-4 space-y-3">
+      <div
+        data-tour="config-period-backup"
+        className="bg-[var(--surface)] border border-[var(--border)] rounded-[8px] p-4 space-y-3"
+      >
         <div className="font-semibold text-[14px]">Periodo y respaldos</div>
         <div className="flex flex-wrap gap-2">
           <Button disabled={!period} onClick={handleTogglePeriod}>
@@ -429,7 +438,10 @@ export function ConfiguracionView() {
       </div>
 
       {/* Administrative Tools */}
-      <div className="bg-[var(--surface)] border border-[var(--border)] rounded-[8px] divide-y divide-[var(--border)]">
+      <div
+        data-tour="config-admin"
+        className="bg-[var(--surface)] border border-[var(--border)] rounded-[8px] divide-y divide-[var(--border)]"
+      >
         {[
           {
             label: 'Contraseña local',

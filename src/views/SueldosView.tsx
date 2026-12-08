@@ -41,7 +41,7 @@ import {
   exportTableXlsx,
   exportTemplateV3,
 } from '../excel';
-import { Button, Modal, StatusBadge } from '../components/UI';
+import { Button, Modal, PageHelpButton, StatusBadge } from '../components/UI';
 import { CompanyLogo, KNOWN_COMPANIES } from '../components/CompanyLogo';
 
 type QuickTab = 'all' | 'review' | 'ready' | 'paid' | 'missing';
@@ -903,7 +903,10 @@ export function SueldosView({
       {/* Header Row */}
       <div ref={menusRef} className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-[20px] font-semibold tracking-tight">{mode}</h1>
+          <div className="flex items-center gap-2">
+            <h1 className="text-[20px] font-semibold tracking-tight">{mode}</h1>
+            <PageHelpButton moduleName={mode} />
+          </div>
           <p className="text-[12.5px] text-[var(--muted)]">
             {mode === 'Sueldos'
               ? 'Selecciona un trabajador para calcular, validar o confirmar su pago.'
@@ -913,7 +916,7 @@ export function SueldosView({
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div data-tour="sueldos-header-actions" className="flex flex-wrap items-center gap-2">
           {mode === 'Sueldos' && (
             <>
               <Button disabled={!opened} onClick={onOpenImport}>
@@ -1148,7 +1151,10 @@ export function SueldosView({
 
       {/* Main Split: Data Table + Actionable Inspector */}
       <div className="flex-1 min-h-0 flex flex-col lg:flex-row gap-3">
-        <div className="flex-1 min-w-0 bg-[var(--surface)] border border-[var(--border)] rounded-[8px] overflow-auto">
+        <div
+          data-tour="sueldos-table"
+          className="flex-1 min-w-0 bg-[var(--surface)] border border-[var(--border)] rounded-[8px] overflow-auto"
+        >
           {visibleRows.length === 0 ? (
             <div className="p-8 text-center text-[var(--muted)] text-[13px] space-y-2">
               <p>

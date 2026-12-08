@@ -6,7 +6,7 @@ import { useApp } from '../store';
 import { addAdjustment, deleteOrRestoreItem } from '../services';
 import { dec, formatMoney, moneyStr } from '../motor';
 import { exportTablePdf, exportTableXlsx } from '../excel';
-import { Button, Modal } from '../components/UI';
+import { Button, Modal, PageHelpButton } from '../components/UI';
 
 const ADJUSTMENT_KINDS: AdjustmentKind[] = [
   'Adelanto',
@@ -168,13 +168,16 @@ export function AjustesView() {
     <div className="flex flex-col h-full min-h-0 gap-3">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-[20px] font-semibold tracking-tight">Descuentos y horas extras</h1>
+          <div className="flex items-center gap-2">
+            <h1 className="text-[20px] font-semibold tracking-tight">Descuentos y horas extras</h1>
+            <PageHelpButton moduleName="Descuentos y horas extras" />
+          </div>
           <p className="text-[12.5px] text-[var(--muted)]">
             Registra adelantos, faltas, horas extra o ingresos adicionales con vista previa estimada.
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div data-tour="ajustes-actions" className="flex flex-wrap items-center gap-2">
           <Button
             disabled={!opened}
             onClick={() => openModal({ kind: 'Horas faltantes', concept: 'Falta' })}
@@ -205,7 +208,10 @@ export function AjustesView() {
         </div>
       </div>
 
-      <div className="flex-1 min-h-0 bg-[var(--surface)] border border-[var(--border)] rounded-[8px] overflow-auto">
+      <div
+        data-tour="ajustes-table"
+        className="flex-1 min-h-0 bg-[var(--surface)] border border-[var(--border)] rounded-[8px] overflow-auto"
+      >
         {rows.length === 0 ? (
           <div className="p-8 text-center text-[var(--muted)] text-[13px]">
             No hay ajustes registrados en este periodo.

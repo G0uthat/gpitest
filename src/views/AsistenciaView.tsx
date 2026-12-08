@@ -20,7 +20,7 @@ import {
   fetchCloudAttendanceFeed,
   getCloudAttendanceConnectionState,
 } from '../integrations/cloudAttendanceBridge';
-import { Button, Modal, StatusBadge } from '../components/UI';
+import { Button, Modal, PageHelpButton, StatusBadge } from '../components/UI';
 import { AttendanceImportModal } from '../components/AttendanceImportModal';
 
 function monthCalendarMatrix(year: number, monthIndex1Based: number): (number | null)[][] {
@@ -452,13 +452,16 @@ export function AsistenciaView({
       {/* Header */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-[20px] font-semibold tracking-tight">Asistencia</h1>
+          <div className="flex items-center gap-2">
+            <h1 className="text-[20px] font-semibold tracking-tight">Asistencia</h1>
+            <PageHelpButton moduleName="Asistencia" />
+          </div>
           <p className="text-[12.5px] text-[var(--muted)]">
             Haz clic en cualquier día del calendario para registrar o aprobar marcaciones.
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div data-tour="asistencia-header" className="flex flex-wrap items-center gap-2">
           {onOpenOcr && (
             <Button
               disabled={!opened || links.length === 0}
@@ -516,7 +519,10 @@ export function AsistenciaView({
       </div>
 
       {/* View Switch + Worker Selector */}
-      <div className="flex flex-wrap items-center justify-between gap-3 bg-[var(--surface)] border border-[var(--border)] rounded-[8px] px-3 py-2">
+      <div
+        data-tour="asistencia-view-switch"
+        className="flex flex-wrap items-center justify-between gap-3 bg-[var(--surface)] border border-[var(--border)] rounded-[8px] px-3 py-2"
+      >
         <div className="flex items-center gap-1 bg-[var(--surface-subtle)] p-1 rounded-[6px]">
           <button
             type="button"
@@ -595,7 +601,10 @@ export function AsistenciaView({
       </div>
 
       {/* Optional Google Drive / Sheets / QR feed indicator + canonical template */}
-      <div className="flex flex-wrap items-center justify-between gap-2 bg-[var(--surface-subtle)] border border-[var(--border)] rounded-[8px] px-3 py-1.5 text-[12px]">
+      <div
+        data-tour="asistencia-drive"
+        className="flex flex-wrap items-center justify-between gap-2 bg-[var(--surface-subtle)] border border-[var(--border)] rounded-[8px] px-3 py-1.5 text-[12px]"
+      >
         <div className="flex items-center gap-2 min-w-0">
           {cloudState.connected ? (
             <Cloud className="w-3.5 h-3.5 text-[var(--success)] shrink-0" />

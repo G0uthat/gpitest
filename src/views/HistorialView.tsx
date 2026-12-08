@@ -15,7 +15,7 @@ import { useApp } from '../store';
 import { dec, formatMoney } from '../motor';
 import { exportTablePdf, exportTableXlsx } from '../excel';
 import { formatTxtAuditLine, readProtectedTxtEntries } from '../vault';
-import { Button, Modal, StatusBadge } from '../components/UI';
+import { Button, Modal, PageHelpButton, StatusBadge } from '../components/UI';
 import { CompanyLogo } from '../components/CompanyLogo';
 
 type HistTab = 'periods' | 'timeline' | 'calculations' | 'removals';
@@ -285,15 +285,18 @@ export function HistorialView({
       {/* Header */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-[20px] font-semibold tracking-tight flex items-center gap-2">
-            <History className="w-5 h-5 text-[var(--primary)]" />
-            <span>Historial histórico de nómina</span>
-          </h1>
+          <div className="flex items-center gap-2">
+            <h1 className="text-[20px] font-semibold tracking-tight flex items-center gap-2">
+              <History className="w-5 h-5 text-[var(--primary)]" />
+              <span>Historial histórico de nómina</span>
+            </h1>
+            <PageHelpButton moduleName="Historial" />
+          </div>
           <p className="text-[12.5px] text-[var(--muted)]">
             Comparativa multi-mes de periodos, liquidaciones guardadas y retiros de Planilla / RH con su motivo.
           </p>
         </div>
-        <div className="flex items-center gap-2">
+        <div data-tour="historial-header" className="flex items-center gap-2">
           <Button onClick={() => exportCurrentTab('xlsx')}>
             <FileSpreadsheet className="w-3.5 h-3.5" />
             <span>Excel</span>
@@ -306,7 +309,7 @@ export function HistorialView({
       </div>
 
       {/* Multi-period KPI strip */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5">
+      <div data-tour="historial-kpis" className="grid grid-cols-2 lg:grid-cols-4 gap-2.5">
         <div className="bg-[var(--surface)] border border-[var(--border)] rounded-[8px] px-3.5 py-2.5">
           <div className="text-[11.5px] text-[var(--muted)]">Periodos históricos</div>
           <div className="text-[19px] font-semibold font-mono tabular-nums mt-0.5">
@@ -334,7 +337,10 @@ export function HistorialView({
       </div>
 
       {/* Sub-tabs + Filters */}
-      <div className="flex flex-wrap items-center justify-between gap-3 bg-[var(--surface)] border border-[var(--border)] rounded-[8px] px-3 py-2">
+      <div
+        data-tour="historial-tabs"
+        className="flex flex-wrap items-center justify-between gap-3 bg-[var(--surface)] border border-[var(--border)] rounded-[8px] px-3 py-2"
+      >
         <div className="flex flex-wrap items-center gap-1 bg-[var(--surface-subtle)] p-1 rounded-[6px]">
           {[
             { id: 'periods' as HistTab, label: `Resumen por periodos (${periodSummaries.length})`, icon: CalendarRange },
@@ -405,7 +411,10 @@ export function HistorialView({
       </div>
 
       {/* Body Table */}
-      <div className="flex-1 min-h-0 bg-[var(--surface)] border border-[var(--border)] rounded-[8px] overflow-auto">
+      <div
+        data-tour="historial-table"
+        className="flex-1 min-h-0 bg-[var(--surface)] border border-[var(--border)] rounded-[8px] overflow-auto"
+      >
         {tab === 'periods' && (
           <table className="w-full text-left border-collapse text-[13px]">
             <thead className="sticky top-0 bg-[var(--surface-subtle)] border-b border-[var(--border)]">
