@@ -1,8 +1,13 @@
 import React, { useEffect, useState } from 'react';
 import type { LiquidationDetail, LiquidationRuleInput, PayLink } from '../types';
 import { useApp } from '../store';
-import { applyLiquidation, previewLiquidation } from '../services';
-import { formatMoney } from '../motor';
+import {
+  applyLiquidation,
+  approveValidAttendanceForPay,
+  explainPayDiscount,
+  previewLiquidation,
+} from '../services';
+import { durationLabel, formatMoney } from '../motor';
 import { Button, Modal, StatusBadge } from './UI';
 import { CompanyLogo } from './CompanyLogo';
 
@@ -249,6 +254,51 @@ export function LiquidationWizardModal({
               </p>
             </div>
           </div>
+
+          {(() => {
+            const exp = explainPayDiscount(db, pay);
+            const attRows = db.attendance.filter((a) => a.pago === pay.id && !a.eliminado);
+            const pendingCount = attRows.filter(
+              (a) => !a.aprobado || a.minutos === null || a.esperados === null
+            ).length;
+            const readyToApprove = attRows.filter(
+              (a) =>
+                !a.aprobado &&
+                a.estado !== 'Pendiente' &&
+                a.minutos !== null &&
+                a.esperados !== null
+            ).length;
+            if (attRows.length === 0 && exp.discountAdjustments.length === 0) return null;
+            return (
+              <div className="bg-[var(--surface-subtle)] border border-[var(--border)] rounded-[6px] p-2.5 text-[12px] space-y-1.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span>
+                    <strong>Asistencia cargada:</strong> {attRows.length} jornada(s) ·{' '}
+                    {exp.missedDays.length} día(s) faltado(s) · {exp.shortDays.length} incompleta(s)
+                    {pendingCount > 0 ? ` · ${pendingCount} por aprobar` : ''}
+                  </span>
+                  {readyToApprove > 0 && (
+                    <Button
+                      onClick={() => {
+                        let c = 0;
+                        mutate((d) => {
+                          c = approveValidAttendanceForPay(d, pay.id);
+                        });
+                        if (c > 0) toast(`${c} jornada(s) aprobada(s)`);
+                      }}
+                    >
+                      Aprobar {readyToApprove} lista(s)
+                    </Button>
+                  )}
+                </div>
+                {exp.missedDays.length > 0 && (
+                  <div className="text-[11.5px] text-[var(--muted)] font-mono">
+                    Faltas: {exp.missedDays.map((m) => m.fecha).join(', ')}
+                  </div>
+                )}
+              </div>
+            );
+          })()}
         </form>
       )}
 
@@ -298,6 +348,41 @@ export function LiquidationWizardModal({
               </tbody>
             </table>
           </div>
+
+          {((preview.detalle_faltas && preview.detalle_faltas.length > 0) ||
+            preview.ajustes.some(
+              (a) => a.tipo !== 'Feriado (pago doble)' && a.tipo !== 'Ingreso fijo' && a.tipo !== 'Horas extra'
+            )) && (
+            <div className="bg-[var(--surface-subtle)] border border-[var(--border)] rounded-[6px] px-3 py-2 text-[12px] space-y-1">
+              <div className="font-semibold text-[var(--text)]">
+                Detalle del descuento y días faltados
+              </div>
+              {preview.detalle_faltas?.map((f) => (
+                <div key={`${f.fecha}-${f.tipo}`} className="flex justify-between gap-2 text-[var(--muted)]">
+                  <span>
+                    <strong className="font-mono text-[var(--danger)]">{f.fecha}</strong> · {f.tipo} (
+                    {durationLabel(f.minutos_faltantes)})
+                  </span>
+                  <span className="font-mono tabular-nums text-[var(--danger)]">−{f.importe}</span>
+                </div>
+              ))}
+              {preview.ajustes
+                .filter(
+                  (a) =>
+                    a.tipo !== 'Feriado (pago doble)' &&
+                    a.tipo !== 'Ingreso fijo' &&
+                    a.tipo !== 'Horas extra'
+                )
+                .map((a) => (
+                  <div key={a.id} className="flex justify-between gap-2 text-[var(--muted)]">
+                    <span>
+                      {a.tipo} · {a.concepto}
+                    </span>
+                    <span className="font-mono tabular-nums text-[var(--danger)]">−{a.importe}</span>
+                  </div>
+                ))}
+            </div>
+          )}
 
           {preview.ajustes.some((a) => a.tipo === 'Feriado (pago doble)') && (
             <div className="bg-[var(--surface-subtle)] border border-[var(--border)] rounded-[6px] px-3 py-2 text-[12px] space-y-1">

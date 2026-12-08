@@ -2,13 +2,14 @@ import express from 'express';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { fetchPeruHolidays } from './server/holidays';
+import { extractBiometricStripWithGemini } from './server/geminiOcr';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = 3000;
 
 async function startServer() {
   const app = express();
-  app.use(express.json({ limit: '5mb' }));
+  app.use(express.json({ limit: '25mb' }));
 
   app.get('/api/holidays', async (req, res) => {
     try {
@@ -23,6 +24,34 @@ async function startServer() {
     } catch (err) {
       res.status(500).json({
         error: err instanceof Error ? err.message : 'No se pudo consultar feriados en gob.pe',
+      });
+    }
+  });
+
+  app.post('/api/ocr/attendance', async (req, res) => {
+    try {
+      const { dataUrl, monthLabel, year } = (req.body || {}) as {
+        dataUrl?: string;
+        monthLabel?: string;
+        year?: number;
+      };
+      if (!dataUrl || typeof dataUrl !== 'string') {
+        res.status(400).json({ error: 'Falta la imagen (dataUrl) para analizar.' });
+        return;
+      }
+      const result = await extractBiometricStripWithGemini({
+        dataUrl,
+        monthLabel: typeof monthLabel === 'string' ? monthLabel : undefined,
+        year: typeof year === 'number' ? year : undefined,
+      });
+      res.json(result);
+    } catch (err) {
+      const status =
+        typeof (err as { statusCode?: number })?.statusCode === 'number'
+          ? (err as { statusCode: number }).statusCode
+          : 500;
+      res.status(status).json({
+        error: err instanceof Error ? err.message : 'Error al procesar OCR de asistencia',
       });
     }
   });

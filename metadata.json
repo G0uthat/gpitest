@@ -1,5 +1,8 @@
 {
   "name": "GPI & ERCON | Gestión administrativa",
   "description": "Sistema de gestión administrativa de sueldos, asistencia, documentos biométricos, personal, calendario y reportes para GPI y ERCON.",
-  "requestFramePermissions": []
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
 }

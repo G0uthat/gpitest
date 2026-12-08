@@ -178,8 +178,8 @@ export function jornadaMin(
   refrigerio: number | string = 0,
   nocturno = false
 ): number {
-  if (marcas.length !== 2 && marcas.length !== 4) {
-    throw new Error('Se requieren 2 o 4 marcaciones verificadas');
+  if (marcas.length !== 2 && marcas.length !== 3 && marcas.length !== 4) {
+    throw new Error('Se requieren 2, 3 o 4 marcaciones verificadas');
   }
   const xs = marcas.map((x) => minutos(x));
   let roll = 0;
@@ -207,8 +207,13 @@ export function jornadaMin(
     );
   }
   let sum = 0;
-  for (let i = 0; i < out.length; i += 2) {
-    sum += out[i + 1] - out[i];
+  if (out.length === 3) {
+    // 3 marks: continuous span M3 - M1 (missing return-from-lunch punch)
+    sum = out[2] - out[0];
+  } else {
+    for (let i = 0; i < out.length; i += 2) {
+      sum += out[i + 1] - out[i];
+    }
   }
   const n = sum - r;
   if (n < 0) {
@@ -223,3 +228,302 @@ export function durationLabel(mins: number | null | undefined): string {
   const m = mins % 60;
   return `${h} h ${String(m).padStart(2, '0')} min`;
 }
+
+export function decimalHours(mins: number): number {
+  return roundHalfUp2(mins / 60);
+}
+
+export interface MonthlyHoursOptions {
+  refrigerioMin?: number; // Default: 60 (1h)
+  umbralJornadaMin?: number; // Default: 360 (6h)
+  corteMadrugadaMin?: number; // Default: 360 (06:00)
+  nocturnoDays?: Set<number> | number[];
+}
+
+export interface DayHoursBreakdown {
+  dia: number;
+  marcasOriginales: string[];
+  marcasAplicadas: string[];
+  brutasMin: number;
+  netasMin: number;
+  brutasLabel: string;
+  netasLabel: string;
+  estado: 'OK' | 'REVISAR' | 'NOCTURNO' | 'ABSORBIDO_NOCTURNO' | 'ERROR';
+  nota: string;
+  nocturno: boolean;
+  refrigerioAplicadoMin: number;
+}
+
+export interface MonthlyHoursSummary {
+  dias: DayHoursBreakdown[];
+  totalBrutasMin: number;
+  totalNetasMin: number;
+  totalBrutasLabel: string;
+  totalNetasLabel: string;
+  brutasDecimal: number;
+  netasDecimal: number;
+  diasConRegistro: number;
+  diasPorRevisar: number;
+  turnosNocturnos: number;
+}
+
+export function calcularHorasMensuales(
+  diasInput: Record<string | number, string[]> | { dia: number; marcas: string[] }[],
+  options: MonthlyHoursOptions = {}
+): MonthlyHoursSummary {
+  const refrigerioMin = Math.max(0, Math.round(options.refrigerioMin ?? 60));
+  const umbralJornadaMin = Math.max(0, Math.round(options.umbralJornadaMin ?? 360));
+  const corteMadrugadaMin = Math.max(0, Math.min(720, Math.round(options.corteMadrugadaMin ?? 360)));
+  const nocturnoDaySet =
+    options.nocturnoDays instanceof Set
+      ? options.nocturnoDays
+      : new Set(options.nocturnoDays || []);
+
+  const dayMap = new Map<number, string[]>();
+  const rawEntries: [number, string[]][] = Array.isArray(diasInput)
+    ? diasInput.map((d) => [Number(d.dia), d.marcas || []])
+    : Object.entries(diasInput).map(([k, v]) => [Number(k), v || []]);
+
+  for (const [dayNum, rawMarks] of rawEntries) {
+    if (!Number.isInteger(dayNum) || dayNum < 1 || dayNum > 31) continue;
+    const clean = rawMarks
+      .map((m) => normalizeTimeStr(m))
+      .filter((m): m is string => Boolean(m));
+    if (clean.length > 0) {
+      dayMap.set(dayNum, clean);
+    }
+  }
+
+  const sortedDays = Array.from(dayMap.keys()).sort((a, b) => a - b);
+  const consumedNextDays = new Map<number, number>(); // nextDay -> originDay
+  const overnightPairs = new Map<number, { outMark: string; nextDay: number }>();
+
+  for (const day of sortedDays) {
+    if (consumedNextDays.has(day)) continue;
+    const cur = dayMap.get(day) || [];
+    const nextDay = day + 1;
+    const next = dayMap.get(nextDay);
+    if (cur.length === 1 && next && next.length === 1 && !consumedNextDays.has(nextDay)) {
+      const nextMin = minutos(next[0]);
+      if (nextMin < corteMadrugadaMin) {
+        overnightPairs.set(day, { outMark: next[0], nextDay });
+        consumedNextDays.set(nextDay, day);
+      }
+    }
+  }
+
+  const breakdown: DayHoursBreakdown[] = [];
+  let totalBrutasMin = 0;
+  let totalNetasMin = 0;
+  let diasPorRevisar = 0;
+  let turnosNocturnos = 0;
+
+  for (const day of sortedDays) {
+    const orig = dayMap.get(day) || [];
+
+    if (consumedNextDays.has(day)) {
+      const originDay = consumedNextDays.get(day)!;
+      breakdown.push({
+        dia: day,
+        marcasOriginales: orig,
+        marcasAplicadas: [],
+        brutasMin: 0,
+        netasMin: 0,
+        brutasLabel: '0 h 00 min',
+        netasLabel: '0 h 00 min',
+        estado: 'ABSORBIDO_NOCTURNO',
+        nota: `Salida de turno nocturno del día ${originDay}`,
+        nocturno: false,
+        refrigerioAplicadoMin: 0,
+      });
+      continue;
+    }
+
+    const pair = overnightPairs.get(day);
+    if (pair) {
+      const applied = [orig[0], pair.outMark];
+      try {
+        const brutasMin = jornadaMin(applied, 0, true);
+        const applyBreak = brutasMin >= umbralJornadaMin ? refrigerioMin : 0;
+        const netasMin = Math.max(0, brutasMin - applyBreak);
+        totalBrutasMin += brutasMin;
+        totalNetasMin += netasMin;
+        turnosNocturnos++;
+        breakdown.push({
+          dia: day,
+          marcasOriginales: orig,
+          marcasAplicadas: applied,
+          brutasMin,
+          netasMin,
+          brutasLabel: durationLabel(brutasMin),
+          netasLabel: durationLabel(netasMin),
+          estado: 'NOCTURNO',
+          nota: `Turno nocturno (${orig[0]} día ${day} → ${pair.outMark} día ${pair.nextDay})`,
+          nocturno: true,
+          refrigerioAplicadoMin: applyBreak,
+        });
+      } catch (err) {
+        diasPorRevisar++;
+        breakdown.push({
+          dia: day,
+          marcasOriginales: orig,
+          marcasAplicadas: applied,
+          brutasMin: 0,
+          netasMin: 0,
+          brutasLabel: '0 h 00 min',
+          netasLabel: '0 h 00 min',
+          estado: 'ERROR',
+          nota: err instanceof Error ? err.message : 'Turno nocturno inválido',
+          nocturno: true,
+          refrigerioAplicadoMin: 0,
+        });
+      }
+      continue;
+    }
+
+    if (orig.length === 1) {
+      diasPorRevisar++;
+      breakdown.push({
+        dia: day,
+        marcasOriginales: orig,
+        marcasAplicadas: orig,
+        brutasMin: 0,
+        netasMin: 0,
+        brutasLabel: '0 h 00 min',
+        netasLabel: '0 h 00 min',
+        estado: 'REVISAR',
+        nota: 'REVISAR (1 sola marca)',
+        nocturno: false,
+        refrigerioAplicadoMin: 0,
+      });
+      continue;
+    }
+
+    if (orig.length === 2 || orig.length === 3 || orig.length === 4) {
+      try {
+        const isNightRoll =
+          nocturnoDaySet.has(day) ||
+          (orig.length === 2 && minutos(orig[1]) < minutos(orig[0]) && minutos(orig[1]) < corteMadrugadaMin);
+        const brutasMin = jornadaMin(orig, 0, isNightRoll);
+        const deductLunch =
+          (orig.length === 2 || orig.length === 3) && brutasMin >= umbralJornadaMin
+            ? refrigerioMin
+            : 0;
+        const netasMin = Math.max(0, brutasMin - deductLunch);
+        totalBrutasMin += brutasMin;
+        totalNetasMin += netasMin;
+        if (isNightRoll && minutos(orig[orig.length - 1]) < minutos(orig[0])) {
+          turnosNocturnos++;
+        }
+        breakdown.push({
+          dia: day,
+          marcasOriginales: orig,
+          marcasAplicadas: orig,
+          brutasMin,
+          netasMin,
+          brutasLabel: durationLabel(brutasMin),
+          netasLabel: durationLabel(netasMin),
+          estado: isNightRoll && minutos(orig[orig.length - 1]) < minutos(orig[0]) ? 'NOCTURNO' : 'OK',
+          nota: isNightRoll && minutos(orig[orig.length - 1]) < minutos(orig[0])
+            ? `Turno nocturno (${orig[0]} → ${orig[orig.length - 1]})`
+            : orig.length === 4
+              ? 'Pausa descontada (4 marcas)'
+              : orig.length === 3
+                ? '3 marcas (M3−M1 corrido)'
+                : deductLunch > 0
+                  ? `2 marcas (−${deductLunch}m ref.)`
+                  : '2 marcas',
+          nocturno: isNightRoll && minutos(orig[orig.length - 1]) < minutos(orig[0]),
+          refrigerioAplicadoMin: deductLunch,
+        });
+      } catch (err) {
+        diasPorRevisar++;
+        breakdown.push({
+          dia: day,
+          marcasOriginales: orig,
+          marcasAplicadas: orig,
+          brutasMin: 0,
+          netasMin: 0,
+          brutasLabel: '0 h 00 min',
+          netasLabel: '0 h 00 min',
+          estado: 'ERROR',
+          nota: err instanceof Error ? err.message : 'Orden de horas inválido',
+          nocturno: false,
+          refrigerioAplicadoMin: 0,
+        });
+      }
+      continue;
+    }
+
+    // >4 marks: mark REVISAR if odd, or pair sequentially if even
+    if (orig.length % 2 === 0) {
+      try {
+        const xs = orig.map((x) => minutos(x));
+        let sum = 0;
+        for (let i = 0; i < xs.length; i += 2) {
+          if (xs[i + 1] <= xs[i]) throw new Error('Orden de horas inválido');
+          sum += xs[i + 1] - xs[i];
+        }
+        totalBrutasMin += sum;
+        totalNetasMin += sum;
+        breakdown.push({
+          dia: day,
+          marcasOriginales: orig,
+          marcasAplicadas: orig,
+          brutasMin: sum,
+          netasMin: sum,
+          brutasLabel: durationLabel(sum),
+          netasLabel: durationLabel(sum),
+          estado: 'OK',
+          nota: `${orig.length} marcas`,
+          nocturno: false,
+          refrigerioAplicadoMin: 0,
+        });
+      } catch (err) {
+        diasPorRevisar++;
+        breakdown.push({
+          dia: day,
+          marcasOriginales: orig,
+          marcasAplicadas: orig,
+          brutasMin: 0,
+          netasMin: 0,
+          brutasLabel: '0 h 00 min',
+          netasLabel: '0 h 00 min',
+          estado: 'ERROR',
+          nota: err instanceof Error ? err.message : 'Marcas inválidas',
+          nocturno: false,
+          refrigerioAplicadoMin: 0,
+        });
+      }
+    } else {
+      diasPorRevisar++;
+      breakdown.push({
+        dia: day,
+        marcasOriginales: orig,
+        marcasAplicadas: orig,
+        brutasMin: 0,
+        netasMin: 0,
+        brutasLabel: '0 h 00 min',
+        netasLabel: '0 h 00 min',
+        estado: 'REVISAR',
+        nota: `REVISAR (${orig.length} marcas impares)`,
+        nocturno: false,
+        refrigerioAplicadoMin: 0,
+      });
+    }
+  }
+
+  return {
+    dias: breakdown,
+    totalBrutasMin,
+    totalNetasMin,
+    totalBrutasLabel: durationLabel(totalBrutasMin),
+    totalNetasLabel: durationLabel(totalNetasMin),
+    brutasDecimal: decimalHours(totalBrutasMin),
+    netasDecimal: decimalHours(totalNetasMin),
+    diasConRegistro: breakdown.filter((d) => d.estado !== 'ABSORBIDO_NOCTURNO').length,
+    diasPorRevisar,
+    turnosNocturnos,
+  };
+}
+

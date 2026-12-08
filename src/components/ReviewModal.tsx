@@ -1,7 +1,15 @@
 import React, { useMemo, useState } from 'react';
+import { CalendarX, CheckCircle2, FileScan } from 'lucide-react';
 import { useApp } from '../store';
-import { durationLabel, formatMoney } from '../motor';
-import { addAudit, computePaymentActions, getPaymentReceipt, nextPendingPayId } from '../services';
+import { dec, durationLabel, formatMoney } from '../motor';
+import {
+  addAudit,
+  approveValidAttendanceForPay,
+  computePaymentActions,
+  explainPayDiscount,
+  getPaymentReceipt,
+  nextPendingPayId,
+} from '../services';
 import { Button, Modal, StatusBadge } from './UI';
 import { CompanyLogo } from './CompanyLogo';
 
@@ -10,9 +18,11 @@ type TabKey = 'Importes' | 'Asistencia' | 'Justificaciones y ajustes' | 'Documen
 export function ReviewModal({
   onCalculate,
   onOpenDocument,
+  onOpenOcr,
 }: {
   onCalculate: (payId: string) => void;
   onOpenDocument: (docId: string) => void;
+  onOpenOcr?: (payId: string) => void;
 }) {
   const {
     db,
@@ -98,6 +108,8 @@ export function ReviewModal({
       0
     );
 
+    const discountExp = explainPayDiscount(db, pay);
+
     return {
       pay,
       person,
@@ -113,6 +125,7 @@ export function ReviewModal({
       pendingAttendance,
       missingMinutes,
       extraMinutes,
+      discountExp,
     };
   }, [db, reviewPayId]);
 
@@ -165,6 +178,29 @@ export function ReviewModal({
   };
 
   const currentDoc = data.documents[selectedDocIdx] || data.documents[0];
+
+  const handleApproveReadyAttendance = () => {
+    try {
+      let count = 0;
+      mutate((d) => {
+        count = approveValidAttendanceForPay(d, pay.id);
+      });
+      if (count > 0) {
+        toast(`${count} jornada(s) aprobada(s). Pulsa "Calcular" para actualizar el descuento.`);
+      } else {
+        notify('Las jornadas pendientes tienen marcaciones incompletas (1 marca) y deben completarse en Asistencia o con OCR.');
+      }
+    } catch (err) {
+      notify(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleTriggerOcr = () => {
+    if (!onOpenOcr) return;
+    const id = pay.id;
+    setReviewPayId(null);
+    onOpenOcr(id);
+  };
 
   return (
     <Modal
@@ -318,6 +354,165 @@ export function ReviewModal({
                   <StatusBadge tone="warning" text="Hay evidencia por revisar antes de confirmar." />
                 </div>
               )}
+
+              {/* Motivo del descuento y días faltados */}
+              {(() => {
+                const exp = data.discountExp;
+                const hasBreakdown =
+                  exp.missedDays.length > 0 ||
+                  exp.shortDays.length > 0 ||
+                  exp.discountAdjustments.length > 0;
+                const currentDisc = dec(pay.descuento);
+
+                if (!hasBreakdown && currentDisc <= 0) {
+                  return (
+                    <div className="bg-[var(--surface-subtle)] border border-[var(--border)] rounded-[8px] px-3 py-2.5 flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-[12px] text-[var(--muted)]">
+                        Sin descuentos ni faltas registradas en este vínculo.
+                      </span>
+                      {onOpenOcr && !period.cerrado && (
+                        <Button onClick={handleTriggerOcr}>
+                          <FileScan className="w-3.5 h-3.5 mr-1.5" />
+                          Leer PNG con OCR
+                        </Button>
+                      )}
+                    </div>
+                  );
+                }
+
+                return (
+                  <div className="bg-[var(--surface-subtle)] border border-[var(--border)] rounded-[8px] p-3 space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5 font-semibold text-[12.5px]">
+                        <CalendarX className="w-4 h-4 text-[var(--danger)]" />
+                        <span>Motivo del descuento y días faltados</span>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {data.pendingAttendance > 0 && !period.cerrado && (
+                          <Button onClick={handleApproveReadyAttendance}>
+                            <CheckCircle2 className="w-3.5 h-3.5 mr-1" />
+                            Aprobar válidas y faltas
+                          </Button>
+                        )}
+                        {onOpenOcr && !period.cerrado && (
+                          <Button kind={!hasBreakdown ? 'primary' : 'secondary'} onClick={handleTriggerOcr}>
+                            <FileScan className="w-3.5 h-3.5 mr-1.5" />
+                            Leer PNG con OCR
+                          </Button>
+                        )}
+                      </div>
+                    </div>
+
+                    {hasBreakdown ? (
+                      <div className="space-y-1.5 text-[12px]">
+                        {exp.missedDays.map((m) => (
+                          <div
+                            key={`miss-${m.fecha}`}
+                            className="flex flex-wrap items-center justify-between gap-2 bg-[var(--surface)] border border-[var(--border)] rounded-[6px] px-2.5 py-1.5"
+                          >
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="font-mono font-semibold text-[var(--danger)]">
+                                {m.fecha}
+                              </span>
+                              <span>Inasistencia ({durationLabel(m.minutosFaltantes)})</span>
+                              <StatusBadge
+                                text={m.aprobado ? 'Aprobada' : 'Por aprobar'}
+                                tone={m.aprobado ? 'success' : 'warning'}
+                              />
+                              {m.nota && m.nota !== 'Inasistencia' && (
+                                <span className="text-[var(--muted)]">· {m.nota}</span>
+                              )}
+                            </div>
+                            <span className="font-mono tabular-nums font-semibold text-[var(--danger)]">
+                              −{formatMoney(m.estimado)}
+                            </span>
+                          </div>
+                        ))}
+
+                        {exp.shortDays.map((s) => (
+                          <div
+                            key={`short-${s.fecha}`}
+                            className="flex flex-wrap items-center justify-between gap-2 bg-[var(--surface)] border border-[var(--border)] rounded-[6px] px-2.5 py-1.5"
+                          >
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="font-mono font-semibold text-[var(--warning)]">
+                                {s.fecha}
+                              </span>
+                              <span>Horas faltantes ({durationLabel(s.minutosFaltantes)})</span>
+                              <StatusBadge
+                                text={s.aprobado ? 'Aprobada' : 'Por aprobar'}
+                                tone={s.aprobado ? 'success' : 'warning'}
+                              />
+                            </div>
+                            <span className="font-mono tabular-nums font-semibold text-[var(--danger)]">
+                              −{formatMoney(s.estimado)}
+                            </span>
+                          </div>
+                        ))}
+
+                        {exp.discountAdjustments.map((adj, idx) => (
+                          <div
+                            key={`adj-${adj.fecha}-${idx}`}
+                            className="flex flex-wrap items-center justify-between gap-2 bg-[var(--surface)] border border-[var(--border)] rounded-[6px] px-2.5 py-1.5"
+                          >
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="font-mono">{adj.fecha}</span>
+                              <span className="font-medium">{adj.tipo}</span>
+                              {adj.concepto && (
+                                <span className="text-[var(--muted)]">· {adj.concepto}</span>
+                              )}
+                            </div>
+                            <span className="font-mono tabular-nums font-semibold text-[var(--danger)]">
+                              −{formatMoney(adj.importe)}
+                            </span>
+                          </div>
+                        ))}
+
+                        <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-[11.5px] text-[var(--muted)]">
+                          <span>
+                            Descuento sustentado aprobado:{' '}
+                            <strong className="font-mono text-[var(--text)]">
+                              {formatMoney(exp.totalExplainedSoles)}
+                            </strong>
+                            {Math.abs(exp.totalExplainedSoles - currentDisc) > 0.05 &&
+                              ' · Pulsa "Calcular" abajo para actualizar el total.'}
+                          </span>
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="text-[12px] space-y-1 text-[var(--muted)]">
+                        <p>
+                          El descuento actual de{' '}
+                          <strong className="font-mono text-[var(--text)]">
+                            {formatMoney(pay.descuento)}
+                          </strong>{' '}
+                          proviene del Excel importado, pero todavía no tiene días faltados o registros OCR cargados para sustentarlo.
+                        </p>
+                        {exp.approxDaysBase30 && (
+                          <p className="font-mono text-[11.5px]">
+                            Equivalencia referencial: ~{exp.approxDaysBase30} día(s) en base 30d (
+                            {exp.approxDaysWorking26} días en base 26d · {exp.approxHoursBase30} h).
+                          </p>
+                        )}
+                        {exp.excelFormulaDescuento && (
+                          <p className="font-mono text-[11.5px]">
+                            Fórmula Excel ({exp.excelFormulaDescuento})
+                          </p>
+                        )}
+                        {exp.profileNote && (
+                          <p>Nota en ficha: {exp.profileNote}</p>
+                        )}
+                        {onOpenOcr && !period.cerrado && (
+                          <p className="text-[var(--text)]">
+                            Usa <strong>Leer PNG con OCR</strong> para extraer las asistencias y detectar los días faltados del mes.
+                          </p>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
+
               <p className="text-[11.5px] text-[var(--muted)]">
                 Validar conserva el importe actual. Calcular abre una nueva vista previa. No se transfiere dinero.
               </p>
@@ -345,8 +540,29 @@ export function ReviewModal({
 
           {activeTab === 'Asistencia' && (
             <div className="space-y-2.5 text-[13px]">
+              <div className="flex flex-wrap items-center justify-between gap-2 pb-1">
+                <span className="text-[12px] text-[var(--muted)]">
+                  {data.attendance.length} registro(s) · {data.pendingAttendance} por aprobar
+                </span>
+                <div className="flex flex-wrap items-center gap-2">
+                  {data.pendingAttendance > 0 && !period.cerrado && (
+                    <Button onClick={handleApproveReadyAttendance}>
+                      <CheckCircle2 className="w-3.5 h-3.5 mr-1" />
+                      Aprobar válidas y faltas
+                    </Button>
+                  )}
+                  {onOpenOcr && !period.cerrado && (
+                    <Button kind={data.attendance.length === 0 ? 'primary' : 'secondary'} onClick={handleTriggerOcr}>
+                      <FileScan className="w-3.5 h-3.5 mr-1.5" />
+                      Leer PNG con OCR
+                    </Button>
+                  )}
+                </div>
+              </div>
               {data.attendance.length === 0 ? (
-                <p className="text-[var(--muted)]">Sin asistencia registrada para este vínculo.</p>
+                <p className="text-[var(--muted)]">
+                  Sin asistencia registrada para este vínculo. Usa "Leer PNG con OCR" para cargar la boleta o captura del reloj.
+                </p>
               ) : (
                 <div className="border border-[var(--border)] rounded-[8px] overflow-x-auto">
                   <table className="w-full text-left border-collapse">
@@ -468,11 +684,23 @@ export function ReviewModal({
 
           {activeTab === 'Documentos' && (
             <div className="space-y-3 text-[13px]">
-              {data.unassigned > 0 && (
-                <p className="text-[12px] text-[var(--muted)]">
-                  Documentos del mes sin asignar: {data.unassigned}. Asócialos en Documentos antes de usarlos.
-                </p>
-              )}
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                {data.unassigned > 0 ? (
+                  <p className="text-[12px] text-[var(--muted)]">
+                    Documentos del mes sin asignar: {data.unassigned}. Asócialos en Documentos antes de usarlos.
+                  </p>
+                ) : (
+                  <span className="text-[12px] text-[var(--muted)]">
+                    {data.documents.length} documento(s) asociado(s)
+                  </span>
+                )}
+                {onOpenOcr && !period.cerrado && (
+                  <Button onClick={handleTriggerOcr}>
+                    <FileScan className="w-3.5 h-3.5 mr-1.5" />
+                    Leer PNG con OCR
+                  </Button>
+                )}
+              </div>
               {data.documents.length === 0 ? (
                 <p className="text-[var(--muted)]">No hay evidencia vinculada a este registro.</p>
               ) : (

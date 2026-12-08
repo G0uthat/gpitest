@@ -106,6 +106,13 @@ export interface LiquidationDetail {
   pendientes: number;
   asistencia: string[];
   ajustes: { id: string; tipo: string; concepto: string; importe: string }[];
+  detalle_faltas?: {
+    fecha: string;
+    tipo: 'Inasistencia' | 'Horas faltantes';
+    minutos_faltantes: number;
+    importe: string;
+    nota: string;
+  }[];
   aviso: string;
 }
 

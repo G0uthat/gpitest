@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { CheckCheck, Download, Plus, Trash2, Upload } from 'lucide-react';
+import { CheckCheck, Copy, Download, FileScan, Plus, Trash2, Upload } from 'lucide-react';
 import type { AttendanceRecord, AttendanceStatus } from '../types';
 import { MONTHS } from '../types';
 import { useApp } from '../store';
@@ -8,7 +8,12 @@ import {
   deleteOrRestoreItem,
   saveAttendance,
 } from '../services';
-import { durationLabel, extractTimeMarks, jornadaMin } from '../motor';
+import {
+  calcularHorasMensuales,
+  durationLabel,
+  extractTimeMarks,
+  jornadaMin,
+} from '../motor';
 import { exportTablePdf, exportTableXlsx } from '../excel';
 import { Button, Modal, StatusBadge } from '../components/UI';
 import { AttendanceImportModal } from '../components/AttendanceImportModal';
@@ -36,9 +41,13 @@ function monthCalendarMatrix(year: number, monthIndex1Based: number): (number | 
 export function AsistenciaView({
   externalEditTarget,
   onClearExternalEdit,
+  onOpenOcr,
+  onOpenExport,
 }: {
   externalEditTarget?: { payId: string; attId?: string } | null;
   onClearExternalEdit?: () => void;
+  onOpenOcr?: () => void;
+  onOpenExport?: () => void;
 }) {
   const {
     db,
@@ -119,6 +128,25 @@ export function AsistenciaView({
     }
     return map;
   }, [db.attendance, activePayId]);
+
+  const activeWorkerHoursSummary = useMemo(() => {
+    const diasDict: Record<string, string[]> = {};
+    const nocturnoDays = new Set<number>();
+    for (const a of recordsByDate.values()) {
+      let marks: string[] = [];
+      try {
+        marks = JSON.parse(a.marcas || '[]') as string[];
+      } catch {
+        marks = [];
+      }
+      const dayInt = Number(a.fecha.split('-')[2]);
+      if (Number.isInteger(dayInt) && marks.length > 0) {
+        diasDict[String(dayInt)] = marks;
+        if (a.nocturno) nocturnoDays.add(dayInt);
+      }
+    }
+    return calcularHorasMensuales(diasDict, { nocturnoDays });
+  }, [recordsByDate]);
 
   const openAttendanceForm = (payId: string, record: AttendanceRecord | null, date?: string) => {
     if (!period || period.cerrado) {
@@ -327,6 +355,15 @@ export function AsistenciaView({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          {onOpenOcr && (
+            <Button
+              disabled={!opened || links.length === 0}
+              onClick={onOpenOcr}
+            >
+              <FileScan className="w-3.5 h-3.5" />
+              <span>Leer asistencia (OCR)</span>
+            </Button>
+          )}
           <Button
             disabled={!opened || links.length === 0}
             onClick={() => setImportOpen(true)}
@@ -363,10 +400,13 @@ export function AsistenciaView({
               </span>
             </Button>
           )}
-          <Button onClick={() => exportList('xlsx')}>
-            <Download className="w-3.5 h-3.5" />
-            <span>XLSX</span>
-          </Button>
+          {onOpenExport && (
+            <Button disabled={!period} onClick={onOpenExport}>
+              <Download className="w-3.5 h-3.5" />
+              <span>Exportar</span>
+            </Button>
+          )}
+          <Button onClick={() => exportList('xlsx')}>XLSX</Button>
           <Button onClick={() => exportList('pdf')}>PDF</Button>
         </div>
       </div>
@@ -526,10 +566,46 @@ export function AsistenciaView({
                 )}
               </div>
 
-              <div className="pt-1 border-t border-[var(--border)]">
+              <div className="pt-2 border-t border-[var(--border)] flex flex-wrap items-center justify-between gap-3">
                 <span className="text-[12px] text-[var(--muted)]">
                   Los días vacíos no se descuentan. Pulsa un día para editar o aprobar.
                 </span>
+                {activeWorkerHoursSummary.diasConRegistro > 0 && (
+                  <div className="flex flex-wrap items-center gap-3 text-[12px]">
+                    <span>
+                      Brutas:{' '}
+                      <strong className="font-mono">
+                        {activeWorkerHoursSummary.totalBrutasLabel} ({activeWorkerHoursSummary.brutasDecimal} h)
+                      </strong>
+                    </span>
+                    <span>
+                      Netas:{' '}
+                      <strong className="font-mono text-[var(--primary)]">
+                        {activeWorkerHoursSummary.totalNetasLabel} ({activeWorkerHoursSummary.netasDecimal} h)
+                      </strong>
+                    </span>
+                    {activeWorkerHoursSummary.diasPorRevisar > 0 && (
+                      <span className="text-[var(--danger)] font-medium">
+                        {activeWorkerHoursSummary.diasPorRevisar} por revisar
+                      </span>
+                    )}
+                    <Button
+                      size="sm"
+                      onClick={async () => {
+                        const txt = `Brutas: ${activeWorkerHoursSummary.totalBrutasLabel} (${activeWorkerHoursSummary.brutasDecimal} h) · Netas: ${activeWorkerHoursSummary.totalNetasLabel} (${activeWorkerHoursSummary.netasDecimal} h)`;
+                        try {
+                          await navigator.clipboard.writeText(txt);
+                          toast('Resumen copiado');
+                        } catch {
+                          toast(txt);
+                        }
+                      }}
+                    >
+                      <Copy className="w-3 h-3" />
+                      <span>Copiar total</span>
+                    </Button>
+                  </div>
+                )}
               </div>
             </>
           )}

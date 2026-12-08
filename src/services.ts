@@ -410,12 +410,16 @@ export function previewLiquidation(
   let other = 0;
   let additional = 0;
   const items: { id: string; tipo: string; concepto: string; importe: string }[] = [];
+  const detalleFaltas: NonNullable<LiquidationDetail['detalle_faltas']> = [];
   const hr = base / days / hours;
   const te = rule.tarifa === '' || rule.tarifa === undefined ? hr : dec(rule.tarifa);
   const factor = dec(rule.factor || '1');
 
   if (rule.asistencia === 'si') {
-    for (const a of db.attendance.filter((x) => x.pago === payId && !x.eliminado)) {
+    const attRows = db.attendance
+      .filter((x) => x.pago === payId && !x.eliminado)
+      .sort((a, b) => a.fecha.localeCompare(b.fecha));
+    for (const a of attRows) {
       if (!a.aprobado || a.esperados === null || a.minutos === null) {
         pending++;
         continue;
@@ -423,7 +427,17 @@ export function previewLiquidation(
       const holiday = holidayMap.get(a.fecha);
       const delta = a.minutos - a.esperados;
       if (!holiday) {
-        faltas += Math.max(0, -delta) / 60;
+        const missMin = Math.max(0, -delta);
+        if (missMin > 0) {
+          faltas += missMin / 60;
+          detalleFaltas.push({
+            fecha: a.fecha,
+            tipo: a.estado === 'Inasistencia' ? 'Inasistencia' : 'Horas faltantes',
+            minutos_faltantes: missMin,
+            importe: moneyStr((missMin / 60) * hr),
+            nota: a.nota || (a.estado === 'Inasistencia' ? 'Día faltado' : 'Jornada incompleta'),
+          });
+        }
       } else if (a.estado === 'Marcado' && a.minutos > 0) {
         // Regular salary includes 1x for the holiday; worked hours receive +1x (double pay)
         const holidayHours = Math.min(a.minutos, a.esperados) / 60;
@@ -493,8 +507,144 @@ export function previewLiquidation(
     pendientes: pending,
     asistencia: used,
     ajustes: items,
+    detalle_faltas: detalleFaltas,
     aviso:
       'No se imputan días sin registro. Los feriados oficiales laborados aplican pago doble automáticamente.',
+  };
+}
+
+export function approveValidAttendanceForPay(db: AppDatabase, payId: string): number {
+  const readyIds = db.attendance
+    .filter(
+      (a) =>
+        a.pago === payId &&
+        !a.eliminado &&
+        !a.aprobado &&
+        a.estado !== 'Pendiente' &&
+        a.minutos !== null &&
+        a.esperados !== null
+    )
+    .map((a) => a.id);
+  if (readyIds.length === 0) return 0;
+  approveAttendanceBatch(db, readyIds);
+  return readyIds.length;
+}
+
+export interface DiscountExplanation {
+  missedDays: { fecha: string; minutosFaltantes: number; estimado: string; aprobado: boolean; nota: string }[];
+  shortDays: { fecha: string; minutosFaltantes: number; estimado: string; aprobado: boolean; nota: string }[];
+  discountAdjustments: { fecha: string; tipo: string; concepto: string; importe: string }[];
+  profileNote: string;
+  excelFormulaDescuento: string;
+  approxDaysBase30: string | null;
+  approxDaysWorking26: string | null;
+  approxHoursBase30: string | null;
+  totalExplainedSoles: number;
+}
+
+export function explainPayDiscount(db: AppDatabase, pay: PayLink): DiscountExplanation {
+  let cond: Partial<LiquidationRuleInput> = {};
+  try {
+    cond = JSON.parse(pay.condicion || '{}');
+  } catch {
+    cond = {};
+  }
+  const daysDiv = dec(cond.dias || '30') || 30;
+  const hoursDiv = dec(cond.jornada || '8') || 8;
+  const baseVal = dec(pay.sueldo || '0');
+  const hourRate = baseVal > 0 ? baseVal / daysDiv / hoursDiv : 0;
+
+  const holidaySet = new Set((db.settings.holidays || []).map((h) => h.fecha));
+  const attRows = db.attendance
+    .filter((a) => a.pago === pay.id && !a.eliminado)
+    .sort((a, b) => a.fecha.localeCompare(b.fecha));
+
+  const missedDays: DiscountExplanation['missedDays'] = [];
+  const shortDays: DiscountExplanation['shortDays'] = [];
+  let rawAttDiscount = 0;
+
+  for (const a of attRows) {
+    if (holidaySet.has(a.fecha)) continue;
+    if (a.estado === 'Inasistencia') {
+      const miss = a.esperados ?? 480;
+      const rawEst = (miss / 60) * hourRate;
+      const est = moneyStr(rawEst);
+      if (a.aprobado) rawAttDiscount += rawEst;
+      missedDays.push({
+        fecha: a.fecha,
+        minutosFaltantes: miss,
+        estimado: est,
+        aprobado: Boolean(a.aprobado),
+        nota: a.nota || 'Inasistencia',
+      });
+    } else if (a.minutos !== null && a.esperados !== null && a.minutos < a.esperados) {
+      const miss = a.esperados - a.minutos;
+      const rawEst = (miss / 60) * hourRate;
+      const est = moneyStr(rawEst);
+      if (a.aprobado) rawAttDiscount += rawEst;
+      shortDays.push({
+        fecha: a.fecha,
+        minutosFaltantes: miss,
+        estimado: est,
+        aprobado: Boolean(a.aprobado),
+        nota: a.nota || 'Horas faltantes',
+      });
+    }
+  }
+  let totalExplained = dec(moneyStr(rawAttDiscount));
+
+  const discountAdjustments: DiscountExplanation['discountAdjustments'] = [];
+  for (const adj of db.adjustments.filter((x) => x.pago === pay.id && !x.eliminado)) {
+    if (adj.tipo === 'Ingreso fijo' || adj.tipo === 'Horas extra') continue;
+    const q = dec(adj.cantidad);
+    const rate =
+      adj.tarifa !== '' && adj.tarifa !== null
+        ? dec(adj.tarifa)
+        : adj.tipo === 'Días faltantes'
+          ? baseVal / daysDiv
+          : hourRate;
+    const valStr = moneyStr(
+      adj.tipo === 'Adelanto' || adj.tipo === 'Descuento fijo'
+        ? q
+        : q * rate * dec(adj.factor || '1')
+    );
+    totalExplained += dec(valStr);
+    discountAdjustments.push({
+      fecha: adj.fecha,
+      tipo: adj.tipo,
+      concepto: adj.concepto,
+      importe: valStr,
+    });
+  }
+
+  const prof = db.profiles.find((f) => f.persona === pay.persona);
+  let raw: Record<string, unknown> = {};
+  try {
+    raw = JSON.parse(pay.datos || '{}');
+  } catch {
+    raw = {};
+  }
+  const formulas = (raw.formulas as Record<string, string>) || {};
+  const formulaEntry = Object.entries(formulas).find(([k]) => /^K/i.test(k));
+
+  const discVal = dec(pay.descuento || '0');
+  const approxDaysBase30 =
+    baseVal > 0 && discVal > 0 ? (discVal / (baseVal / 30)).toFixed(2) : null;
+  const approxDaysWorking26 =
+    baseVal > 0 && discVal > 0 ? (discVal / (baseVal / 26)).toFixed(2) : null;
+  const approxHoursBase30 =
+    baseVal > 0 && discVal > 0 ? (discVal / (baseVal / 30 / 8)).toFixed(2) : null;
+
+  return {
+    missedDays,
+    shortDays,
+    discountAdjustments,
+    profileNote: prof?.observaciones || '',
+    excelFormulaDescuento: formulaEntry ? `${formulaEntry[0]}: ${formulaEntry[1]}` : '',
+    approxDaysBase30,
+    approxDaysWorking26,
+    approxHoursBase30,
+    totalExplainedSoles: dec(moneyStr(totalExplained)),
   };
 }
 

@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { ArrowRight, Download, Upload } from 'lucide-react';
+import { ArrowRight, Download, FileScan, Upload } from 'lucide-react';
 import { useApp } from '../store';
 import { addAudit, computeMonthOverview, computeStages } from '../services';
 import { formatMoney } from '../motor';
@@ -7,7 +7,15 @@ import { exportTemplateV3 } from '../excel';
 import { Button, Modal, StatusBadge } from '../components/UI';
 import { CompanyLogo } from '../components/CompanyLogo';
 
-export function InicioView({ onOpenImport }: { onOpenImport: () => void }) {
+export function InicioView({
+  onOpenImport,
+  onOpenExport,
+  onOpenOcr,
+}: {
+  onOpenImport: () => void;
+  onOpenExport: () => void;
+  onOpenOcr: () => void;
+}) {
   const {
     db,
     mutate,
@@ -254,6 +262,14 @@ export function InicioView({ onOpenImport }: { onOpenImport: () => void }) {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <Button disabled={!data.period || data.closed} onClick={onOpenOcr}>
+            <FileScan className="w-3.5 h-3.5" />
+            <span>Leer asistencia (OCR)</span>
+          </Button>
+          <Button disabled={!data.period} onClick={onOpenExport}>
+            <Download className="w-3.5 h-3.5" />
+            <span>Exportar</span>
+          </Button>
           <Button
             disabled={!data.period}
             onClick={() => {

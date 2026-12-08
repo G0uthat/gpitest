@@ -49,11 +49,13 @@ type QuickTab = 'all' | 'review' | 'ready' | 'paid' | 'missing';
 export function SueldosView({
   mode = 'Sueldos',
   onOpenImport,
+  onOpenExport,
   onCalculate,
   onOpenPersonProfile,
 }: {
   mode?: 'Sueldos' | 'Historial' | 'Reportes';
   onOpenImport: () => void;
+  onOpenExport: () => void;
   onCalculate: (payId: string, relation?: { origen: string; total_acordado: string } | null) => void;
   onOpenPersonProfile: (personId: string) => void;
 }) {
@@ -808,12 +810,23 @@ export function SueldosView({
                   <ChevronDown className="w-3.5 h-3.5" />
                 </Button>
                 {exportMenuOpen && (
-                  <div className="absolute right-0 top-full mt-1 w-40 bg-[var(--surface)] border border-[var(--border-strong)] rounded-[6px] shadow-xl z-30 py-1 text-[12.5px]">
+                  <div className="absolute right-0 top-full mt-1 w-52 bg-[var(--surface)] border border-[var(--border-strong)] rounded-[6px] shadow-xl z-30 py-1 text-[12.5px]">
+                    <button
+                      type="button"
+                      disabled={!pid}
+                      onClick={() => {
+                        setExportMenuOpen(false);
+                        onOpenExport();
+                      }}
+                      className="w-full text-left px-3 py-1.5 hover:bg-[var(--hover)] font-medium text-[var(--primary)] disabled:opacity-40 cursor-pointer border-b border-[var(--border)]"
+                    >
+                      Exportar plano (.xlsx / .csv)...
+                    </button>
                     {(
                       [
-                        ['Excel (.xlsx)', 'xlsx'],
-                        ['CSV', 'csv'],
-                        ['PDF', 'pdf'],
+                        ['Tabla actual (.xlsx)', 'xlsx'],
+                        ['Tabla actual (.csv)', 'csv'],
+                        ['Tabla actual (PDF)', 'pdf'],
                         ['Plantilla V3', 'template'],
                       ] as const
                     ).map(([lbl, kind]) => (
@@ -892,10 +905,11 @@ export function SueldosView({
 
           {mode !== 'Sueldos' && (
             <>
-              <Button kind="primary" onClick={() => handleExport('xlsx')}>
+              <Button kind="primary" disabled={!pid} onClick={onOpenExport}>
                 <Download className="w-3.5 h-3.5" />
-                <span>Excel</span>
+                <span>Exportar plano</span>
               </Button>
+              <Button onClick={() => handleExport('xlsx')}>Excel vista</Button>
               <Button onClick={() => handleExport('csv')}>CSV</Button>
               <Button onClick={() => handleExport('pdf')}>PDF</Button>
               {mode === 'Reportes' && (

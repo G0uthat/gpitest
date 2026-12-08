@@ -7,6 +7,8 @@ import { GuidedTour } from './components/GuidedTour';
 import { CommandPalette } from './components/CommandPalette';
 import { PeriodWizardModal } from './components/PeriodWizardModal';
 import { ExcelImportModal } from './components/ExcelImportModal';
+import { ExcelExportModal } from './components/ExcelExportModal';
+import { BiometricOcrModal } from './components/BiometricOcrModal';
 import { LiquidationWizardModal } from './components/LiquidationWizardModal';
 import { ReviewModal } from './components/ReviewModal';
 import { InicioView } from './views/InicioView';
@@ -38,6 +40,9 @@ function Workspace() {
   } = useApp();
 
   const [importOpen, setImportOpen] = useState(false);
+  const [exportOpen, setExportOpen] = useState(false);
+  const [ocrOpen, setOcrOpen] = useState(false);
+  const [ocrTargetPayId, setOcrTargetPayId] = useState<string | undefined>(undefined);
   const [calcTarget, setCalcTarget] = useState<{
     payId: string;
     relation?: { origen: string; total_acordado: string } | null;
@@ -249,12 +254,22 @@ function Workspace() {
   return (
     <>
       <Shell>
-        {module === 'Inicio' && <InicioView onOpenImport={() => setImportOpen(true)} />}
+        {module === 'Inicio' && (
+          <InicioView
+            onOpenImport={() => setImportOpen(true)}
+            onOpenExport={() => setExportOpen(true)}
+            onOpenOcr={() => {
+              setOcrTargetPayId(undefined);
+              setOcrOpen(true);
+            }}
+          />
+        )}
 
         {(module === 'Sueldos' || module === 'Historial' || module === 'Reportes') && (
           <SueldosView
             mode={module}
             onOpenImport={() => setImportOpen(true)}
+            onOpenExport={() => setExportOpen(true)}
             onCalculate={(payId, relation) => setCalcTarget({ payId, relation })}
             onOpenPersonProfile={(personId) => {
               setExternalPersonId(personId);
@@ -283,6 +298,11 @@ function Workspace() {
           <AsistenciaView
             externalEditTarget={externalAttTarget}
             onClearExternalEdit={() => setExternalAttTarget(null)}
+            onOpenOcr={() => {
+              setOcrTargetPayId(undefined);
+              setOcrOpen(true);
+            }}
+            onOpenExport={() => setExportOpen(true)}
           />
         )}
 
@@ -292,6 +312,10 @@ function Workspace() {
           <DocumentosView
             externalDocId={externalDocId}
             onClearExternalDoc={() => setExternalDocId(null)}
+            onOpenOcr={() => {
+              setOcrTargetPayId(undefined);
+              setOcrOpen(true);
+            }}
           />
         )}
 
@@ -304,6 +328,15 @@ function Workspace() {
 
       <PeriodWizardModal />
       <ExcelImportModal open={importOpen} onClose={() => setImportOpen(false)} />
+      <ExcelExportModal open={exportOpen} onClose={() => setExportOpen(false)} />
+      <BiometricOcrModal
+        open={ocrOpen}
+        defaultPayId={ocrTargetPayId}
+        onClose={() => {
+          setOcrOpen(false);
+          setOcrTargetPayId(undefined);
+        }}
+      />
       <LiquidationWizardModal
         payId={calcTarget?.payId || null}
         relation={calcTarget?.relation}
@@ -314,6 +347,10 @@ function Workspace() {
         onOpenDocument={(docId) => {
           setExternalDocId(docId);
           setModule('Lectura de documentos');
+        }}
+        onOpenOcr={(payId) => {
+          setOcrTargetPayId(payId);
+          setOcrOpen(true);
         }}
       />
       <CommandPalette />

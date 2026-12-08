@@ -26,9 +26,11 @@ function readFileAsDataUrl(file: File): Promise<string> {
 export function DocumentosView({
   externalDocId,
   onClearExternalDoc,
+  onOpenOcr,
 }: {
   externalDocId: string | null;
   onClearExternalDoc: () => void;
+  onOpenOcr?: () => void;
 }) {
   const { db, mutate, pid, company, confirm, toast, alertError } = useApp();
   const fileRef = useRef<HTMLInputElement>(null);
@@ -121,6 +123,31 @@ export function DocumentosView({
       onClearExternalDoc();
     }
   }, [externalDocId]);
+
+  useEffect(() => {
+    if (uploadModalOpen || reviewDocId) return;
+    const handlePaste = (e: ClipboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')) return;
+      const clip = e.clipboardData?.items;
+      if (!clip || !opened) return;
+      const files: File[] = [];
+      for (const item of Array.from(clip)) {
+        if (item.type.startsWith('image/')) {
+          const f = item.getAsFile();
+          if (f) files.push(f);
+        }
+      }
+      if (files.length > 0) {
+        e.preventDefault();
+        setPendingFiles(files);
+        setUploadTargetPay(links[0]?.pay.id || '');
+        setUploadModalOpen(true);
+      }
+    };
+    window.addEventListener('paste', handlePaste);
+    return () => window.removeEventListener('paste', handlePaste);
+  }, [uploadModalOpen, reviewDocId, opened, links]);
 
   const handleFilesSelected = (files: FileList | null) => {
     if (!files || files.length === 0) return;
@@ -410,9 +437,15 @@ export function DocumentosView({
         <div>
           <h1 className="text-[20px] font-semibold tracking-tight">Lectura de documentos</h1>
           <p className="text-[12.5px] text-[var(--muted)]">
-            1. Carga la captura · 2. Asóciala al trabajador · 3. Revisa las marcas y termina la revisión.
+            1. Carga o pega (Ctrl+V) la captura · 2. Asóciala al trabajador · 3. Revisa las marcas y termina la revisión.
           </p>
         </div>
+        {onOpenOcr && (
+          <Button kind="primary" disabled={!opened} onClick={onOpenOcr}>
+            <FileScan className="w-3.5 h-3.5" />
+            <span>Leer asistencia (OCR)</span>
+          </Button>
+        )}
       </div>
 
       <input
@@ -440,7 +473,7 @@ export function DocumentosView({
       >
         <Upload className="w-4 h-4 text-[var(--primary)]" />
         <span>
-          Arrastra imágenes (PNG, JPG, WEBP) o PDF aquí, o haz clic para seleccionar archivos
+          Arrastra imágenes (PNG, JPG, WEBP) o PDF aquí, haz clic para seleccionar o pega con Ctrl+V
         </span>
       </div>
 
@@ -787,25 +820,33 @@ export function DocumentosView({
                     </tr>
                   </thead>
                   <tbody>
-                    {rows.map((r, idx) => (
-                      <tr
-                        key={idx}
-                        onClick={() => setSelectedOcrRowIdx(idx)}
-                        onDoubleClick={() => {
-                          setRowDraft({ idx, day: String(r.day), marks: r.marks });
-                          setRowEditorOpen(true);
-                        }}
-                        className={`border-b border-[var(--border)] cursor-pointer ${
-                          selectedOcrRowIdx === idx
-                            ? 'bg-[var(--selected)]'
-                            : 'hover:bg-[var(--hover)]'
-                        }`}
-                      >
-                        <td className="px-3 py-1.5 font-semibold font-mono">{r.day}</td>
-                        <td className="px-3 py-1.5 font-mono">{r.marks}</td>
-                        <td className="px-3 py-1.5 text-[var(--muted)]">{r.warning}</td>
-                      </tr>
-                    ))}
+                    {rows.map((r, idx) => {
+                      const markCount = extractTimeMarks(r.marks).length;
+                      const needsReview = markCount === 1 || /duda|revisar/i.test(r.warning);
+                      return (
+                        <tr
+                          key={idx}
+                          onClick={() => setSelectedOcrRowIdx(idx)}
+                          onDoubleClick={() => {
+                            setRowDraft({ idx, day: String(r.day), marks: r.marks });
+                            setRowEditorOpen(true);
+                          }}
+                          className={`border-b border-[var(--border)] cursor-pointer ${
+                            selectedOcrRowIdx === idx
+                              ? 'bg-[var(--selected)]'
+                              : markCount === 1
+                                ? 'bg-[var(--danger-bg)]'
+                                : needsReview
+                                  ? 'bg-[var(--warning-bg)]'
+                                  : 'hover:bg-[var(--hover)]'
+                          }`}
+                        >
+                          <td className="px-3 py-1.5 font-semibold font-mono">{r.day}</td>
+                          <td className="px-3 py-1.5 font-mono">{r.marks}</td>
+                          <td className="px-3 py-1.5 text-[var(--muted)]">{r.warning}</td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
