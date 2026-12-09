@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Reflection;
@@ -58,7 +59,11 @@ internal sealed class ThemedProgress : Control
         AccessibleRole=AccessibleRole.ProgressBar;AccessibleName="Progreso de actualización";
         timer.Tick+=(_,_)=>{phase=(phase+8)%160;Invalidate();};
     }
+    [Browsable(false)]
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     internal int Value { get=>value;set {this.value=Math.Clamp(value,0,100);Invalidate();} }
+    [Browsable(false)]
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     internal ProgressBarStyle Style { get=>style;set{style=value;timer.Enabled=value==ProgressBarStyle.Marquee&&!appearance.ReduceMotion;Invalidate();} }
     protected override void OnPaint(PaintEventArgs e) {
         base.OnPaint(e);var g=e.Graphics;g.SmoothingMode=SmoothingMode.AntiAlias;
