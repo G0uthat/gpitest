@@ -352,7 +352,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
                       type="button"
                       onClick={() => setModule(item.name)}
                       title={item.name}
-                      aria-current={module === item.name ? 'page' : undefined}
+                      aria-current={active ? 'page' : undefined}
                       className={`gpi-nav-item w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-[6px] text-[13px] cursor-pointer transition-colors duration-150 ${
                         active
                           ? 'bg-[var(--primary-soft)] text-[var(--primary)] font-semibold'
