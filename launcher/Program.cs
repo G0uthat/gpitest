@@ -32,6 +32,12 @@ internal static class Program
             Check(UpdateService.ValidDigest("sha256:" + new string('a',64)));
             Check(!UpdateService.ValidDigest("sha256:" + new string('z',64)));
             Check(UpdateService.AssetUrl("5.5.0-beta.3").Host == "github.com");
+            var appearance=Appearance.Load();
+            Check(appearance["bg"].ToArgb()!=appearance["text"].ToArgb());
+            foreach(var company in new[]{"gpi","ercon","gps"}) {
+                using var logo=Appearance.Logo(company);
+                Check(logo is not null && logo.Width>0);
+            }
             return 0;
         } catch { return 1; }
     }
@@ -128,7 +134,7 @@ internal sealed class Launcher : Form
     readonly Label stateLabel=new();
     readonly Label status=new(), details=new(), versionLabel=new();
     readonly ThemedProgress progress;
-    readonly Button primary=new(), secondary=new(), retry=new(), releases=new();
+    readonly Button primary=new ThemeButton(), secondary=new ThemeButton(), retry=new ThemeButton(), releases=new ThemeButton();
     readonly string root=AppContext.BaseDirectory;
     readonly CancellationTokenSource lifetime=new();
     ReleaseVersion installed;
