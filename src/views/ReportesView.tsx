@@ -23,7 +23,7 @@ import {
   readProtectedTxtEntries,
   verifyLogChain,
 } from '../vault';
-import { Button, PageHelpButton, StatusBadge } from '../components/UI';
+import { Button, Modal, StatusBadge } from '../components/UI';
 
 type CategoryFilter = 'Todas' | WorkerLogCategory;
 
@@ -68,11 +68,14 @@ function categoryLabel(cat: WorkerLogCategory): string {
 
 export function ReportesView({
   onOpenExport,
+  onClose,
 }: {
   onOpenExport: () => void;
+  onClose: () => void;
 }) {
   const { db, pid, company, toast, alertError } = useApp();
 
+  const [auditOpen, setAuditOpen] = useState(false);
   const [search, setSearch] = useState('');
   const [filterCompany, setFilterCompany] = useState(company);
   const [filterCategory, setFilterCategory] = useState<CategoryFilter>('Todas');
@@ -278,7 +281,7 @@ export function ReportesView({
               <FileSpreadsheet className="w-5 h-5 text-[var(--primary)]" />
               <span>Reportes y bitácora protegida (.gpitxt)</span>
             </h1>
-            <PageHelpButton moduleName="Reportes" />
+            <Button size="sm" onClick={onClose}>Cerrar bitácora</Button>
           </div>
           <p className="text-[12.5px] text-[var(--muted)]">
             Fecha, hora, intentos de contraseña incorrecta y cambios específicos leídos desde la bitácora protegida de la aplicación.
@@ -303,6 +306,7 @@ export function ReportesView({
           >
             Plantilla V3
           </Button>
+          <Button onClick={() => setAuditOpen(true)}>Auditoría general</Button>
           <Button onClick={() => exportLogs('xlsx')}>Excel</Button>
           <Button onClick={() => exportLogs('csv')}>CSV</Button>
           <Button kind="primary" onClick={() => exportLogs('pdf')}>PDF</Button>
@@ -531,6 +535,44 @@ export function ReportesView({
           </tbody>
         </table>
       </div>
+      {/* Audit Log Modal */}
+      <Modal
+        open={auditOpen}
+        onClose={() => setAuditOpen(false)}
+        title="Auditoría"
+        maxWidth="max-w-3xl"
+        footer={
+          <div className="ml-auto">
+            <Button kind="primary" onClick={() => setAuditOpen(false)}>
+              Cerrar
+            </Button>
+          </div>
+        }
+      >
+        <div className="border border-[var(--border)] rounded-[6px] overflow-auto max-h-[60vh]">
+          <table className="w-full text-left border-collapse text-[12.5px]">
+            <thead className="sticky top-0 bg-[var(--surface-subtle)] border-b border-[var(--border)]">
+              <tr>
+                <th className="px-3 py-1.5 font-semibold text-[var(--muted)]">Fecha</th>
+                <th className="px-3 py-1.5 font-semibold text-[var(--muted)]">Acción</th>
+                <th className="px-3 py-1.5 font-semibold text-[var(--muted)]">Detalle</th>
+              </tr>
+            </thead>
+            <tbody>
+              {db.audit.map((a) => (
+                <tr key={a.id} className="border-t border-[var(--border)]">
+                  <td className="px-3 py-1.5 font-mono whitespace-nowrap text-[var(--muted)]">
+                    {a.fecha}
+                  </td>
+                  <td className="px-3 py-1.5 font-medium">{a.accion}</td>
+                  <td className="px-3 py-1.5">{a.detalle}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </Modal>
+
     </div>
   );
 }
