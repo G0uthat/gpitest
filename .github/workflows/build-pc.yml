@@ -73,6 +73,17 @@ jobs:
         shell: pwsh
         run: |
           if (Test-Path public/assets/aistudio) { Remove-Item public/assets/aistudio -Recurse -Force }
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - name: Compilar actualizador independiente
+        run: npm run build:launcher
+      - name: Probar actualizador independiente
+        shell: pwsh
+        run: |
+          $launcher = Get-Item launcher/publish/GPI-Updater.exe -ErrorAction Stop
+          $result = Start-Process -FilePath $launcher.FullName -ArgumentList '--self-test' -Wait -PassThru
+          if ($result.ExitCode -ne 0) { throw "Pruebas del actualizador fallidas" }
       - name: Pruebas y compilacion
         shell: pwsh
         run: |
@@ -89,6 +100,10 @@ jobs:
         env:
           VERSION: ${{ steps.meta.outputs.version }}
         run: |
+          $updater = Get-Item "release/win-unpacked/GPI-Updater.exe" -ErrorAction Stop
+          $main = Get-Item "release/win-unpacked/GPI ERCON Gestion.exe" -ErrorAction Stop
+          $v = (Get-Content "release/win-unpacked/gpi-version.txt" -Raw).Trim()
+          if ($v -ne $env:VERSION -or $updater.Length -eq 0 -or $main.Length -eq 0) { throw 'El paquete no contiene ambos programas y la version correcta' }
           $f = Get-Item "release/GPI-ERCON-Gestion-Setup-$env:VERSION.exe" -ErrorAction Stop
           if ($f.Length -eq 0) { throw 'Instalador vacio' }
           $hash = (Get-FileHash $f.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
