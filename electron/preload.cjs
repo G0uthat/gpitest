@@ -2,6 +2,7 @@ const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('electronWindow', {
   isElectron: true,
+  saveAppearance:value=>ipcRenderer.invoke('appearance:save',value),
   checkUpdates:()=>ipcRenderer.invoke('updates:check'),
   database: {read:()=>ipcRenderer.invoke('database:read'),migrate:raw=>ipcRenderer.invoke('database:migrate',raw),save:raw=>ipcRenderer.invoke('database:save',raw)},
   minimize: () => ipcRenderer.send('window:minimize'),
