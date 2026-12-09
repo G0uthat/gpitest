@@ -232,17 +232,13 @@ export function GlobalModals() {
       'Compara todos los periodos históricos, el historial de pagos por trabajador y los cálculos de liquidación guardados.',
       'La pestaña Retiros Planilla / RH / Pagos muestra cada baja o retiro junto con el motivo ("¿Por qué?") registrado.',
     ],
-    Reportes: [
-      'Consulta la bitácora protegida (.gpitxt) con fecha y hora exactas, intentos de clave incorrecta, motivo "¿Por qué?" y detalle específico.',
-      'Filtra por empresa, categoría, rango de fechas, solo clave incorrecta o solo con motivo, y exporta a Excel, CSV, PDF o Plantilla V3.',
-    ],
     Papelera: [
       'Recupera periodos, vínculos salariales, asistencias, ajustes o documentos retirados lógicamente.',
       'Restaurar vínculos/periodos o eliminar definitivamente requiere contraseña local.',
     ],
     Configuración: [
       'Cambia entre tema Claro y Oscuro, activa ayudas al pasar el cursor, cierra o reabre periodos y gestiona respaldos JSON.',
-      'Configura o quita la contraseña local y consulta el respaldo automático previo a importaciones.',
+      'Configura la contraseña local, consulta los respaldos y abre Historial desde las pestañas de Configuración.',
     ],
   };
 
