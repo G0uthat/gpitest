@@ -31,7 +31,7 @@ export function Button({
   const { db } = useApp();
   const sizing = size === 'sm' ? 'px-2.5 py-1 text-[12px]' : 'px-3.5 py-1.5 text-[13px]';
   const base =
-    'inline-flex items-center justify-center gap-1.5 font-medium rounded-[6px] transition-all duration-180 ease-out active:scale-[0.98] cursor-pointer select-none disabled:opacity-45 disabled:cursor-not-allowed whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--primary)]';
+    'gpi-button inline-flex items-center justify-center gap-1.5 font-medium rounded-[6px] transition-all duration-180 ease-out active:scale-[0.98] cursor-pointer select-none disabled:opacity-45 disabled:cursor-not-allowed whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--primary)]';
   const styleMap = {
     primary:
       'bg-[var(--primary)] text-[var(--primary-text)] hover:bg-[var(--primary-hover)] border border-transparent',
@@ -144,7 +144,7 @@ export function Modal({
       }}
     >
       <div
-        className={`w-full ${maxWidth} max-h-[90vh] flex flex-col bg-[var(--surface)] text-[var(--text)] border border-[var(--border)] rounded-[8px] shadow-xl overflow-hidden anim-modal`}
+        className={`gpi-dialog w-full ${maxWidth} max-h-[90vh] flex flex-col bg-[var(--surface)] text-[var(--text)] border border-[var(--border)] rounded-[8px] shadow-xl overflow-hidden anim-modal`}
       >
         <div className="flex items-start justify-between px-5 py-3.5 border-b border-[var(--border)]">
           <div>

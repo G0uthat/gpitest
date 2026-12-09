@@ -15,6 +15,7 @@ export interface ElectronVaultAPI {
 
 export interface ElectronWindowAPI {
   isElectron: boolean;
+  saveAppearance?:(value:{theme:'light'|'dark';corporate:'unified'|'gpi'|'ercon'|'gps';reduceMotion:boolean})=>Promise<boolean>;
   checkUpdates?:()=>Promise<{state:'available'|'current'|'unavailable';installed:string;latest?:string;releaseUrl:string}>;
   database?: {read:()=>Promise<string|null>;migrate:(raw:string)=>Promise<boolean>;save:(raw:string)=>Promise<boolean>};
   minimize: () => void;

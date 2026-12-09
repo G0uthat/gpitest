@@ -262,6 +262,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     document.documentElement.setAttribute('data-theme', db.settings.theme);
     document.documentElement.setAttribute('data-corporate', db.settings.corporateTheme || 'unified');
     document.documentElement.toggleAttribute('data-reduce-motion', !!db.settings.reduceMotion);
+    const corporate = db.settings.corporateTheme;
+    if (window.electronWindow?.saveAppearance) {
+      void window.electronWindow.saveAppearance({
+        theme: db.settings.theme === 'light' ? 'light' : 'dark',
+        corporate: corporate === 'gpi' || corporate === 'ercon' || corporate === 'gps' ? corporate : 'unified',
+        reduceMotion: !!db.settings.reduceMotion,
+      }).catch(() => { /* Optional visual preferences never interrupt administrative work. */ });
+    }
     if (db.settings.theme === 'dark') {
       document.documentElement.classList.add('dark');
     } else {

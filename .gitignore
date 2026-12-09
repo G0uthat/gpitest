@@ -26,3 +26,5 @@ package-lock.pre-repair-*.json
 launcher/bin/
 launcher/obj/
 launcher/publish/
+
+launcher/appearance.generated.json
