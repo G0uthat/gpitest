@@ -5,6 +5,7 @@ const root=path.resolve(__dirname,'..');
 const output=path.join(root,'launcher','publish');
 if(process.platform!=='win32')throw Error('El Updater se compila en Windows con .NET 10 SDK');
 fs.rmSync(output,{recursive:true,force:true});
+fs.writeFileSync(path.join(root,'launcher','appearance.generated.json'),JSON.stringify(require('./generate-appearance.cjs').palette(),null,2)+'\n');
 const result=spawnSync('dotnet',['publish',path.join(root,'launcher','GPI-Updater.csproj'),'-c','Release','-r','win-x64','--self-contained','true','-o',output],{stdio:'inherit',shell:false});
 if(result.error||result.status!==0)throw Error('No se pudo compilar Updater: '+(result.error||result.status));
 const version=require('../package.json').version;
