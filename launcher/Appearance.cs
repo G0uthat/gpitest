@@ -77,3 +77,16 @@ internal sealed class ThemedProgress : Control
     }
     protected override void Dispose(bool disposing) {if(disposing)timer.Dispose();base.Dispose(disposing);}
 }
+
+internal sealed class ThemeButton : Button
+{
+    protected override void OnSizeChanged(EventArgs e) {
+        base.OnSizeChanged(e);
+        if(Width<2||Height<2)return;
+        float d=Math.Min(Math.Min(Width,Height),16f*DeviceDpi/96f);
+        using var p=new GraphicsPath();
+        p.AddArc(0,0,d,d,180,90);p.AddArc(Width-d,0,d,d,270,90);
+        p.AddArc(Width-d,Height-d,d,d,0,90);p.AddArc(0,Height-d,d,d,90,90);p.CloseFigure();
+        var previous=Region;Region=new Region(p);previous?.Dispose();
+    }
+}
