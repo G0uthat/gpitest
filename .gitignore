@@ -22,3 +22,7 @@ userData/
 public/assets/aistudio/
 respaldo_codigo_*/
 package-lock.pre-repair-*.json
+
+launcher/bin/
+launcher/obj/
+launcher/publish/
