@@ -9,3 +9,7 @@ La descarga exige consentimiento y verifica el tamaño y el SHA-256 publicado po
 No se cambia el nombre interno de Electron, su appId, ni las rutas de la base de datos. Haz respaldo antes de actualizar y no desinstales eliminando datos. El actualizador se actualiza como parte de cada nuevo instalador.
 
 Compilación: en Windows con .NET 10 SDK y Node compatible, npm run build:launcher antes del empaquetado. GitHub Actions lo compila y ejecuta --self-test antes de generar la Release. El usuario final no necesita instalar .NET.
+
+## Apariencia compartida
+
+Beta 4 genera la paleta nativa desde los tokens de src/index.css durante la compilación. El launcher incluye los tres logos corporativos existentes, ventana sin marco, barra de progreso temática, botones de ventana propios y estados de actualización. Al abrir la aplicación, Electron guarda únicamente tres preferencias visuales (modo, tema corporativo y reducción de movimiento) en %APPDATA%/GPI-ERCON-GPS-appearance/theme.json. El launcher las lee al iniciar, sin acceder a la base administrativa ni a documentos. Si aún no existe el archivo, usa el tema oscuro unificado. Todos los cambios de tema se reflejan en el próximo arranque. La instalación sigue requiriendo autorización y se mantienen las protecciones existentes.
