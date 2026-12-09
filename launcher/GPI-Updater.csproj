@@ -14,4 +14,10 @@
     <DebugType>none</DebugType>
     <DebugSymbols>false</DebugSymbols>
   </PropertyGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="appearance.generated.json" LogicalName="Gpi.Appearance" />
+    <EmbeddedResource Include="../public/assets/logos/gpi.png" LogicalName="Gpi.Logo.gpi" />
+    <EmbeddedResource Include="../public/assets/logos/ercon.png" LogicalName="Gpi.Logo.ercon" />
+    <EmbeddedResource Include="../public/assets/logos/gps.png" LogicalName="Gpi.Logo.gps" />
+  </ItemGroup>
 </Project>
