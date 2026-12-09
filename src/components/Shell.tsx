@@ -48,7 +48,6 @@ const GROUPS: {
 }[] = [
   {title:'General',items:[{name:'Inicio',label:'Inicio',icon:Home},{name:'Personal',label:'Personal',icon:Users}]},
   {title:'Gestión mensual',items:[{name:'Asistencia',label:'Asistencia',icon:Clock},{name:'Sueldos',label:'Sueldos',icon:Wallet},{name:'Calendario de oficina',label:'Calendario',icon:Calendar},{name:'Lectura de documentos',label:'Documentos',icon:FileScan}]},
-  {title:'Consultas',items:[{name:'Historial',label:'Historial',icon:History},{name:'Reportes',label:'Reportes',icon:FileSpreadsheet}]},
   {title:'Sistema',items:[{name:'Configuración',label:'Configuración',icon:Settings}]},
 ];
 
@@ -344,7 +343,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
               <div className="space-y-0.5">
                 {group.items.map((item) => {
                   const Icon = item.icon;
-                  const active = module === item.name || (module === 'Descuentos y horas extras' && item.name === 'Sueldos') || (module === 'Papelera' && item.name === 'Configuración');
+                  const active = module === item.name || (module === 'Descuentos y horas extras' && item.name === 'Sueldos') || ((module === 'Papelera' || module === 'Historial') && item.name === 'Configuración');
                   const count = badgeCount(item.name);
                   return (
                     <button
