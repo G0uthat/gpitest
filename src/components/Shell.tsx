@@ -284,11 +284,11 @@ export function Shell({ children }: { children: React.ReactNode }) {
       : { text: 'Abierto', tone: 'success' };
 
   return (
-    <div className="flex h-screen w-screen overflow-hidden bg-[var(--bg)] text-[var(--text)]">
+    <div className="gpi-workspace flex h-screen w-screen overflow-hidden bg-[var(--bg)] text-[var(--text)]">
       {/* Sidebar */}
       <aside
         style={{ width: collapsed ? 68 : 244 }}
-        className="shrink-0 flex flex-col bg-[var(--surface)] border-r border-[var(--border)] select-none transition-[width] duration-250 ease-[cubic-bezier(0.16,1,0.3,1)]"
+        className="gpi-rail shrink-0 flex flex-col bg-[var(--surface)] border-r border-[var(--border)] select-none transition-[width] duration-250 ease-[cubic-bezier(0.16,1,0.3,1)]"
       >
         <div
           className={`min-h-[76px] px-3 py-3 border-b border-[var(--border)] flex items-center justify-between gap-2 ${
@@ -352,7 +352,8 @@ export function Shell({ children }: { children: React.ReactNode }) {
                       type="button"
                       onClick={() => setModule(item.name)}
                       title={item.name}
-                      className={`w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-[6px] text-[13px] cursor-pointer transition-colors duration-150 ${
+                      aria-current={module === item.name ? 'page' : undefined}
+                      className={`gpi-nav-item w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-[6px] text-[13px] cursor-pointer transition-colors duration-150 ${
                         active
                           ? 'bg-[var(--primary-soft)] text-[var(--primary)] font-semibold'
                           : 'text-[var(--text)] hover:bg-[var(--hover)] font-medium'
@@ -433,7 +434,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
         {/* Clean Single-Row Top Bar */}
         <header
           id="app-header"
-          className={`shrink-0 h-12 bg-[var(--surface)] border-b border-[var(--border)] px-4 flex items-center justify-between gap-4 ${
+          className={`gpi-header shrink-0 h-12 bg-[var(--surface)] border-b border-[var(--border)] px-4 flex items-center justify-between gap-4 ${
             isElectron ? 'app-drag' : ''
           }`}
         >
