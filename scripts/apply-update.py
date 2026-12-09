@@ -21,7 +21,7 @@ def apply(archive, root):
         seen = set()
         for f in files:
             p = f["path"]
-            if not isinstance(p,str) or not re.fullmatch(r"(?:src|electron|server|tests)/[A-Za-z0-9_./-]+\.(?:tsx?|[cm]?js|css|json)",p):
+            if not isinstance(p,str) or not (p in {"package.json","package-lock.json","electron-builder.json","index.html","vite.config.ts","tsconfig.json","server.ts","build_pc.bat",".env.example","README.md"} or re.fullmatch(r"(?:src|electron|server|tests)/[A-Za-z0-9_./-]+\.(?:tsx?|[cm]?js|css|json)",p)):
                 raise ValueError("Ruta no permitida")
             if any(s in ("",".","..") for s in p.split("/")) or p.lower() in seen:
                 raise ValueError("Ruta duplicada o insegura")
