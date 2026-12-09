@@ -1,0 +1,59 @@
+name: Recibir parche ZIP
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'updates/*.zip'
+  workflow_dispatch:
+    inputs:
+      archive:
+        description: Ruta updates/nombre.zip
+        required: true
+        type: string
+permissions:
+  contents: read
+concurrency:
+  group: patch-intake
+  cancel-in-progress: false
+jobs:
+  intake:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Validar y aplicar sin ejecutar el contenido
+        shell: bash
+        env:
+          MANUAL: ${{ inputs.archive }}
+          BEFORE: ${{ github.event.before }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          if [[ "$EVENT" == workflow_dispatch ]]; then
+            archive="$MANUAL"
+          else
+            mapfile -t paths < <(git diff --name-only --diff-filter=A "$BEFORE" HEAD -- 'updates/*.zip')
+            [[ "${#paths[@]}" == 1 ]] || { echo 'Subir exactamente un ZIP nuevo'; exit 1; }
+            archive="${paths[0]}"
+          fi
+          [[ "$archive" =~ ^updates/[A-Za-z0-9_-]+\.zip$ ]]
+          test -f "$archive"
+          python3 scripts/apply-update.py "$archive" .
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          branch="patch/$(sha256sum "$archive" | cut -c1-16)"
+          git switch -c "$branch"
+          # Remove only the obsolete reference directory, if explicitly requested by the manifest.
+          if python3 -c 'import json,sys,zipfile; sys.exit(0 if json.loads(zipfile.ZipFile(sys.argv[1]).read("manifest.json")).get("remove_legacy_reference_assets") is True else 1)' "$archive"; then
+            git rm -r --ignore-unmatch -- public/assets/aistudio
+          fi
+          git add -A -- .
+          git diff --cached --quiet && { echo 'Sin cambios'; exit 1; }
+          git commit -m "Propuesta de parche ZIP"
+          git push origin "$branch"
+          echo "## Parche listo para revisión" >> "$GITHUB_STEP_SUMMARY"
+          echo "Abrir PR: https://github.com/${GITHUB_REPOSITORY}/compare/main...${branch}?expand=1" >> "$GITHUB_STEP_SUMMARY"
