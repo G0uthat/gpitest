@@ -7,6 +7,10 @@ on:
     branches: [main]
     paths:
       - package.json
+      - 'launcher/**'
+      - 'scripts/build-launcher.cjs'
+      - 'scripts/generate-appearance.cjs'
+      - '.github/workflows/build-pc.yml'
     tags:
       - 'v*'
   workflow_dispatch:
