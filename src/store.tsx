@@ -202,7 +202,7 @@ export const ALL_PAYROLL_COLUMNS = [
 
 export function AppProvider({ children }: { children: React.ReactNode }) {
   const [db, setDb] = useState<AppDatabase>(() => loadDatabase());
-  const [module, setModule] = useState<ModuleName>('Inicio');
+  const [module, setModuleState] = useState<ModuleName>('Inicio');
   const [company, setCompany] = useState<string>('Todas');
 
   const [year, setYear] = useState<number>(() => {
@@ -248,14 +248,21 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     };
   } | null>(null);
   const [konamiModalOpen, setKonamiModalOpen] = useState<boolean>(false);
+  const setModule = useCallback((next: ModuleName) => {
+    setKonamiModalOpen(false);
+    setModuleState(next === 'Reportes' ? 'Inicio' : next);
+  }, []);
   const [unlocked, setUnlockedState] = useState<boolean>(() => {
     if (!db.settings.passwordHash) return true;
     return false;
   });
 
   const setUnlocked = useCallback((nextUnlocked: boolean) => {
+    if (!nextUnlocked) {
+      setKonamiModalOpen(false);
+      setAuthPrompt(null);
+    }
     setUnlockedState(nextUnlocked);
-
   }, []);
 
   useEffect(() => {
