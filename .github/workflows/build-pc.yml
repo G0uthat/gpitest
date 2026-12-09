@@ -91,10 +91,69 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Pruebas fallidas' }
           npm run build
           if ($LASTEXITCODE -ne 0) { throw 'Compilacion fallida' }
-      - name: Instalador NSIS
+      - name: Preparar firma Authenticode (solo publicacion)
+        if: steps.meta.outputs.publish == 'true'
+        shell: pwsh
+        env:
+          SM_HOST: ${{ vars.SM_HOST }}
+          GPI_SIGNING_KEY_ALIAS: ${{ vars.GPI_SIGNING_KEY_ALIAS }}
+          GPI_SIGNING_PUBLISHER: ${{ vars.GPI_SIGNING_PUBLISHER }}
+          SM_API_KEY: ${{ secrets.SM_API_KEY }}
+          SM_CLIENT_CERT_FILE_B64: ${{ secrets.SM_CLIENT_CERT_FILE_B64 }}
+          SM_CLIENT_CERT_PASSWORD: ${{ secrets.SM_CLIENT_CERT_PASSWORD }}
+        run: |
+          foreach ($name in @('SM_HOST','GPI_SIGNING_KEY_ALIAS','GPI_SIGNING_PUBLISHER','SM_API_KEY','SM_CLIENT_CERT_FILE_B64','SM_CLIENT_CERT_PASSWORD')) {
+            if ([string]::IsNullOrWhiteSpace([Environment]::GetEnvironmentVariable($name))) { throw "Firma de codigo no configurada: falta $name. No se publicara una version sin firma." }
+          }
+          $certPath = Join-Path $env:RUNNER_TEMP 'gpi-signing-auth.p12'
+          [IO.File]::WriteAllBytes($certPath,[Convert]::FromBase64String($env:SM_CLIENT_CERT_FILE_B64))
+          "SM_CLIENT_CERT_FILE=$certPath" >> $env:GITHUB_ENV
+          $config = Get-Content electron-builder.json -Raw | ConvertFrom-Json -AsHashtable
+          $config['forceCodeSigning'] = $true
+          $config.win['signtoolOptions'] = @{ sign = 'scripts/sign-windows.cjs'; signingHashAlgorithms = @('sha256'); publisherName = @($env:GPI_SIGNING_PUBLISHER) }
+          $config | ConvertTo-Json -Depth 30 | Set-Content -Encoding utf8 electron-builder.signed.json
+      - name: Configurar cliente de firma autorizado
+        if: steps.meta.outputs.publish == 'true'
+        uses: digicert/code-signing-software-trust-action@v1
+        env:
+          SM_HOST: ${{ vars.SM_HOST }}
+          SM_API_KEY: ${{ secrets.SM_API_KEY }}
+          SM_CLIENT_CERT_FILE: ${{ env.SM_CLIENT_CERT_FILE }}
+          SM_CLIENT_CERT_PASSWORD: ${{ secrets.SM_CLIENT_CERT_PASSWORD }}
+      - name: Firmar actualizador y generar instalador firmado
+        if: steps.meta.outputs.publish == 'true'
+        shell: pwsh
+        env:
+          SM_HOST: ${{ vars.SM_HOST }}
+          SM_API_KEY: ${{ secrets.SM_API_KEY }}
+          SM_CLIENT_CERT_FILE: ${{ env.SM_CLIENT_CERT_FILE }}
+          SM_CLIENT_CERT_PASSWORD: ${{ secrets.SM_CLIENT_CERT_PASSWORD }}
+          GPI_SIGNING_KEY_ALIAS: ${{ vars.GPI_SIGNING_KEY_ALIAS }}
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+        run: |
+          node scripts/sign-windows.cjs launcher/publish/GPI-Updater.exe
+          if ($LASTEXITCODE -ne 0) { throw 'No se pudo firmar el actualizador' }
+          npx --no-install electron-builder --win nsis --x64 --config electron-builder.signed.json --publish never
+          if ($LASTEXITCODE -ne 0) { throw 'Empaquetado firmado fallido' }
+      - name: Eliminar certificado temporal de autenticacion
+        if: always() && steps.meta.outputs.publish == 'true'
+        shell: pwsh
+        run: |
+          $certPath = Join-Path $env:RUNNER_TEMP 'gpi-signing-auth.p12'
+          if (Test-Path $certPath) { Remove-Item -LiteralPath $certPath -Force }
+      - name: Instalador NSIS de prueba (sin publicacion)
+        if: steps.meta.outputs.publish != 'true'
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
         run: npx --no-install electron-builder --win nsis --x64 --config electron-builder.json --publish never
+      - name: Verificar firma del editor en los tres ejecutables
+        if: steps.meta.outputs.publish == 'true'
+        shell: pwsh
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+          GPI_SIGNING_PUBLISHER: ${{ vars.GPI_SIGNING_PUBLISHER }}
+        run: |
+          & ./scripts/verify-windows-signatures.ps1 -Version $env:VERSION -Publisher $env:GPI_SIGNING_PUBLISHER
       - name: Verificar instalador y generar SHA256
         shell: pwsh
         env:
