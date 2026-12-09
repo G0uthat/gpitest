@@ -436,7 +436,35 @@ handle('holidays:fetch', async (_event, yearsInput) => {
 });
 
 if (!app.requestSingleInstanceLock()) app.quit();
-else app.whenReady().then(() => {
+else {
+app.on('second-instance', () => {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    mainWindow.show(); mainWindow.focus();
+  }
+});
+app.whenReady().then(async () => {
+  // Older shortcuts still point at the main EXE. Keep the window hidden and
+  // hand off to the independent launcher before opening the database.
+  if (app.isPackaged && process.platform === 'win32' && !process.argv.includes('--from-updater')) {
+    const launcher = path.join(path.dirname(process.execPath), 'GPI-Updater.exe');
+    if (fs.existsSync(launcher)) {
+      try {
+        await new Promise((resolve, reject) => {
+          const child = require('child_process').spawn(launcher, [], {
+            detached: true, stdio: 'ignore', cwd: path.dirname(launcher)
+          });
+          child.once('error', reject);
+          child.once('spawn', () => { child.unref(); resolve(); });
+        });
+        app.quit();
+        return;
+      } catch (error) {
+        const { dialog } = require('electron');
+        dialog.showMessageBoxSync({type:'warning',title:'GPI Updater',message:'No se pudo abrir el actualizador. Se abrirá la versión instalada.',detail:String(error.message || error)});
+      }
+    }
+  }
   ensureVaultStructure();
   createWindow();
 
@@ -446,6 +474,7 @@ else app.whenReady().then(() => {
     }
   });
 });
+}
 
 app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') {

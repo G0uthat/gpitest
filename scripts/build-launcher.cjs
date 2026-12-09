@@ -1,0 +1,13 @@
+const {spawnSync}=require('node:child_process');
+const fs=require('node:fs');
+const path=require('node:path');
+const root=path.resolve(__dirname,'..');
+const output=path.join(root,'launcher','publish');
+if(process.platform!=='win32')throw Error('El Updater se compila en Windows con .NET 10 SDK');
+fs.rmSync(output,{recursive:true,force:true});
+const result=spawnSync('dotnet',['publish',path.join(root,'launcher','GPI-Updater.csproj'),'-c','Release','-r','win-x64','--self-contained','true','-o',output],{stdio:'inherit',shell:false});
+if(result.error||result.status!==0)throw Error('No se pudo compilar Updater: '+(result.error||result.status));
+const version=require('../package.json').version;
+if(!/^\d+\.\d+\.\d+(-beta\.\d+)?$/.test(version))throw Error('Version invalida');
+fs.writeFileSync(path.join(output,'gpi-version.txt'),version+'\n');
+if(!fs.existsSync(path.join(output,'GPI-Updater.exe')))throw Error('Falta el ejecutable del Updater');

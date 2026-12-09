@@ -25,6 +25,20 @@
     "oneClick": false,
     "allowToChangeInstallationDirectory": true,
     "perMachine": false,
-    "artifactName": "GPI-ERCON-Gestion-Setup-${version}.${ext}"
-  }
+    "artifactName": "GPI-ERCON-Gestion-Setup-${version}.${ext}",
+    "include": "build/launcher.nsh",
+    "createDesktopShortcut": false,
+    "createStartMenuShortcut": false,
+    "runAfterFinish": false
+  },
+  "extraFiles": [
+    {
+      "from": "launcher/publish",
+      "to": ".",
+      "filter": [
+        "GPI-Updater.exe",
+        "gpi-version.txt"
+      ]
+    }
+  ]
 }
