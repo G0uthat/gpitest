@@ -312,6 +312,21 @@ handle('vault:appendTxtEntry', async (_event, line) => {
   return { ok: true };
 });
 
+// Persist only non-sensitive appearance preferences for the separate launcher.
+handle('appearance:save', (_event, value) => {
+  const theme=value?.theme === 'light' ? 'light' : 'dark';
+  const corporate=['unified','gpi','ercon','gps'].includes(value?.corporate) ? value.corporate : 'unified';
+  const reduceMotion=value?.reduceMotion === true;
+  const dir=path.join(app.getPath('appData'),'GPI-ERCON-GPS-appearance');
+  fs.mkdirSync(dir,{recursive:true});
+  const target=path.join(dir,'theme.json');
+  const temp=path.join(dir,'theme-'+crypto.randomUUID()+'.tmp');
+  try {
+    fs.writeFileSync(temp,JSON.stringify({theme,corporate,reduceMotion}),{encoding:'utf8',flag:'wx'});
+    fs.renameSync(temp,target);
+  } finally {try{fs.unlinkSync(temp);}catch{}}
+  return true;
+});
 handle('updates:check', () => require('./updater/check.cjs').check(app.getVersion()));
 handle('database:read', () => getAdministrativeStore().read());
 handle('database:migrate', (_event,raw) => { getAdministrativeStore().migrate(raw); return true; });
