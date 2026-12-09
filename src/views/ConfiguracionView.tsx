@@ -31,7 +31,6 @@ export function ConfiguracionView() {
   } = useApp();
 
   const restoreFileRef = useRef<HTMLInputElement>(null);
-  const [auditOpen, setAuditOpen] = useState(false);
   const [renameOpen, setRenameOpen] = useState(false);
   const [renameYear, setRenameYear] = useState('2026');
   const [renameMonth, setRenameMonth] = useState('Noviembre');
@@ -457,12 +456,6 @@ export function ConfiguracionView() {
               setUnlocked(false);
             },
           },
-          {
-            label: 'Ver auditoría',
-            desc: 'Registro cronológico de operaciones administrativas.',
-            icon: RefreshCw,
-            action: () => setAuditOpen(true),
-          },
         ].map((item) => {
           const Icon = item.icon;
           return (
@@ -479,44 +472,6 @@ export function ConfiguracionView() {
           );
         })}
       </div>
-
-      {/* Audit Log Modal */}
-      <Modal
-        open={auditOpen}
-        onClose={() => setAuditOpen(false)}
-        title="Auditoría"
-        maxWidth="max-w-3xl"
-        footer={
-          <div className="ml-auto">
-            <Button kind="primary" onClick={() => setAuditOpen(false)}>
-              Cerrar
-            </Button>
-          </div>
-        }
-      >
-        <div className="border border-[var(--border)] rounded-[6px] overflow-auto max-h-[60vh]">
-          <table className="w-full text-left border-collapse text-[12.5px]">
-            <thead className="sticky top-0 bg-[var(--surface-subtle)] border-b border-[var(--border)]">
-              <tr>
-                <th className="px-3 py-1.5 font-semibold text-[var(--muted)]">Fecha</th>
-                <th className="px-3 py-1.5 font-semibold text-[var(--muted)]">Acción</th>
-                <th className="px-3 py-1.5 font-semibold text-[var(--muted)]">Detalle</th>
-              </tr>
-            </thead>
-            <tbody>
-              {db.audit.map((a) => (
-                <tr key={a.id} className="border-t border-[var(--border)]">
-                  <td className="px-3 py-1.5 font-mono whitespace-nowrap text-[var(--muted)]">
-                    {a.fecha}
-                  </td>
-                  <td className="px-3 py-1.5 font-medium">{a.accion}</td>
-                  <td className="px-3 py-1.5">{a.detalle}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      </Modal>
 
       {/* Rename Empty Period Modal */}
       <Modal
