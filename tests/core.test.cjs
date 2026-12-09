@@ -2,7 +2,7 @@
 const {test,after}=require('node:test');const assert=require('node:assert/strict');const fs=require('node:fs');const os=require('node:os');const path=require('node:path');const {execFileSync}=require('node:child_process');
 const temp=fs.mkdtempSync(path.join(os.tmpdir(),'gpi-test-'));const out=path.join(temp,'compiled');const types=path.join(temp,'types');fs.mkdirSync(types);
 const compiler=fs.existsSync(path.join(__dirname,'../node_modules/typescript/bin/tsc'))? [process.execPath,[path.join(__dirname,'../node_modules/typescript/bin/tsc')]] : [process.platform==='win32'?'tsc.cmd':'tsc',[]];
-execFileSync(compiler[0],[...compiler[1],'--target','es2022','--module','commonjs','--lib','es2022,dom','--strict','--skipLibCheck','--typeRoots',types,'--outDir',out,'src/motor.ts','src/types.ts','src/services.ts','src/security.ts','src/databaseValidation.ts','src/workerDirectory.ts'],{cwd:path.join(__dirname,'..'),stdio:'inherit',shell:process.platform==='win32'&&compiler[0]==='tsc.cmd'});
+execFileSync(compiler[0],[...compiler[1],'--target','es2022','--module','commonjs','--lib','es2022,dom','--strict','--skipLibCheck','--typeRoots',types,'--outDir',out,'src/motor.ts','src/types.ts','src/services.ts','src/security.ts','src/databaseValidation.ts','src/workerDirectory.ts','src/konami.ts'],{cwd:path.join(__dirname,'..'),stdio:'inherit',shell:process.platform==='win32'&&compiler[0]==='tsc.cmd'});
 const motor=require(path.join(out,'motor.js'));const svc=require(path.join(out,'services.js'));const sec=require(path.join(out,'security.js'));const {emptyDatabase,validateDatabase}=require(path.join(out,'databaseValidation.js'));const {SnapshotStore}=require('../electron/database/snapshot.cjs');const {createVision,validateResult,parseImage}=require('../electron/ai/vision.cjs');const crypto=require('node:crypto');
 after(()=>fs.rmSync(temp,{recursive:true,force:true}));
 function fixture(regimen='Planilla') { const db=emptyDatabase();db.periods=[{id:1,anio:2026,mes:'Diciembre',cerrado:0,eliminado:0}];db.people=[{id:'test-person',dni:'00000000',apellidos:'FICTICIO',nombres:'PRUEBA'}];db.pays=[{id:'p1',periodo:1,persona:'test-person',empresa:'GPI',regimen,sueldo:'2400',monto:'2400',descuento:'0',extra:'0',cargo:'Prueba',proyecto:'',estado:'Pendiente',datos:'{}',regla:'{}',eliminado:0,vinculo:'',condicion:'{}',estado_laboral:'Activo',importe_validado:0}];return db;}
@@ -35,3 +35,21 @@ test('alta mensual: empresa y periodo válidos, no modifica meses cerrados',()=>
 const dir=require(path.join(out,'workerDirectory.js'));
 test('directorio busca ficha sin vínculo por nombre o DNI y actualiza después del alta',()=>{const db=fixture();db.people.push({id:'nuevo',dni:'12345678',apellidos:'FICTICIO',nombres:'Bráyan'});assert.equal(dir.searchUnlinkedWorkers(db,1,'Todas','bra')[0].id,'nuevo');assert.equal(dir.searchUnlinkedWorkers(db,1,'Todas','12345678')[0].id,'nuevo');const link=svc.registerWorkerMonthLink(db,'nuevo',1,{empresa:'GPS',regimen:'RH'});assert.equal(dir.searchUnlinkedWorkers(db,1,'Todas','bra').length,0);assert.equal(dir.searchUnlinkedWorkers(db,1,'GPI','bra').length,1);assert.ok(dir.refreshWorkerRoster(db,1,[]).some(r=>r.id===link.id));});
 test('directorio conserva regímenes distintos, actualiza nombres y excluye vínculos eliminados',()=>{const db=fixture();const second=svc.registerWorkerMonthLink(db,'test-person',1,{empresa:'GPI',regimen:'RH'});let rows=dir.refreshWorkerRoster(db,1,[]);assert.equal(rows.length,2);db.people[0].nombres='ACTUALIZADO';db.pays[0].eliminado=1;rows=dir.refreshWorkerRoster(db,1,rows);assert.equal(rows.length,1);assert.equal(rows[0].id,second.id);assert.ok(rows[0].fullName.includes('ACTUALIZADO'));});
+
+test('Konami solo reconoce la secuencia completa, admite mayúsculas y se reinicia',()=>{
+  const {createKonamiMatcher}=require(path.join(out,'konami.js'));
+  const k=createKonamiMatcher();
+  const seq=['ArrowUp','ArrowUp','ArrowDown','ArrowDown','ArrowLeft','ArrowRight','ArrowLeft','ArrowRight','B','A'];
+  assert.deepEqual(seq.map((key,i)=>k.push(key,i*100)),[false,false,false,false,false,false,false,false,false,true]);
+  assert.equal(k.push('A',1100),false);
+});
+test('Konami vence por pausa y permite reiniciar después de una tecla incorrecta',()=>{
+  const {createKonamiMatcher}=require(path.join(out,'konami.js'));
+  const k=createKonamiMatcher();
+  const seq=['ArrowUp','ArrowUp','ArrowDown','ArrowDown','ArrowLeft','ArrowRight','ArrowLeft','ArrowRight','b','a'];
+  assert.equal(k.push(seq[0],0),false);
+  assert.equal(seq.slice(1).some((key,i)=>k.push(key,5000+i*100)),false);
+  k.reset();
+  assert.equal(k.push('x',6000),false);
+  assert.equal(seq.map((key,i)=>k.push(key,6100+i*100)).at(-1),true);
+});
