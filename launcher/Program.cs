@@ -160,7 +160,7 @@ internal sealed class Launcher : Form
                 installed=UpdateService.Parse(File.ReadAllText(Path.Combine(root,"gpi-version.txt")).Trim())??throw new InvalidDataException("Versión local inválida.");
                 versionLabel.Text="Actualizador independiente  •  "+installed;
                 await Check();
-            } catch(Exception e) { ShowFailure("No se pudo leer la versión",e.Message); retry.Enabled=false; }
+            } catch(Exception e) { ShowFailure("No se pudo leer la versión",e.Message); retry.Enabled=false; primary.Enabled=false; }
         };
         FormClosing+=(_,_)=>lifetime.Cancel();
     }
