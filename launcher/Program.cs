@@ -124,9 +124,10 @@ internal static class UpdateService
 
 internal sealed class Launcher : Form
 {
-    readonly Color bg=Color.FromArgb(20,24,31), muted=Color.FromArgb(155,169,186), accent=Color.FromArgb(82,132,205);
+    readonly Appearance appearance=Appearance.Load();
+    readonly Label stateLabel=new();
     readonly Label status=new(), details=new(), versionLabel=new();
-    readonly ProgressBar progress=new();
+    readonly ThemedProgress progress;
     readonly Button primary=new(), secondary=new(), retry=new(), releases=new();
     readonly string root=AppContext.BaseDirectory;
     readonly CancellationTokenSource lifetime=new();
@@ -136,21 +137,47 @@ internal sealed class Launcher : Form
     string? downloaded;
 
     internal Launcher() {
-        Text="GPI ERCON GPS | Updater"; StartPosition=FormStartPosition.CenterScreen;
-        ClientSize=new Size(520,305); FormBorderStyle=FormBorderStyle.FixedSingle;
-        MaximizeBox=false; BackColor=bg; ForeColor=Color.White; Font=new Font("Segoe UI",10);
-        AutoScaleMode=AutoScaleMode.Dpi;
-        Label title=new(){Text="GPI  /  ERCON  /  GPS",Font=new Font("Segoe UI",18,FontStyle.Bold),AutoSize=true,Location=new Point(26,22)};
-        versionLabel.SetBounds(28,61,464,24); versionLabel.ForeColor=muted;
-        status.SetBounds(28,104,464,32); status.Font=new Font("Segoe UI",13,FontStyle.Bold);
-        details.SetBounds(28,142,464,52); details.ForeColor=muted;
-        progress.SetBounds(28,199,464,8); progress.Style=ProgressBarStyle.Marquee;
-        Setup(primary,"Comprobando…",28,238,178,true);
-        Setup(secondary,"Abrir versión actual",216,238,168,false);
-        Setup(retry,"Reintentar",394,238,98,false);
-        Setup(releases,"Ver Releases",28,277,120,false);
-        releases.Height=24; releases.FlatAppearance.BorderSize=0; releases.ForeColor=muted;
-        Controls.AddRange([title,versionLabel,status,details,progress,primary,secondary,retry,releases]);
+        progress=new ThemedProgress(appearance);
+        Text="GPI ERCON GPS | Actualizador"; StartPosition=FormStartPosition.CenterScreen;
+        AutoScaleDimensions=new SizeF(96,96);AutoScaleMode=AutoScaleMode.Dpi;
+        ClientSize=new Size(660,366); FormBorderStyle=FormBorderStyle.None;
+        MaximizeBox=false;BackColor=appearance["bg"];ForeColor=appearance["text"];Font=new Font("Segoe UI",10);
+        DoubleBuffered=true;
+        var bar=new Panel(){BackColor=appearance["surface"]};bar.SetBounds(1,1,658,44);
+        var brand=new Label(){Text="GPI  /  ERCON  /  GPS",Font=new Font("Segoe UI",10,FontStyle.Bold),ForeColor=appearance["text"],AutoSize=true,Location=new Point(16,12)};
+        var section=new Label(){Text="ACTUALIZADOR",ForeColor=appearance["muted"],Font=new Font("Segoe UI",8,FontStyle.Regular),AutoSize=true,Location=new Point(190,14)};
+        var minimize=new Button();var close=new Button();
+        Setup(minimize,"—",572,4,40,false);Setup(close,"×",614,4,40,false);
+        minimize.AccessibleName="Minimizar";close.AccessibleName="Cerrar";
+        minimize.FlatAppearance.BorderSize=0;close.FlatAppearance.BorderSize=0;
+        close.FlatAppearance.MouseOverBackColor=appearance["danger"];
+        minimize.Click+=(_,_)=>WindowState=FormWindowState.Minimized;close.Click+=(_,_)=>Close();
+        bar.Controls.AddRange([brand,section,minimize,close]);
+        bar.MouseDown+=(_,e)=>Appearance.Drag(this,e);
+        brand.MouseDown+=(_,e)=>Appearance.Drag(this,e);section.MouseDown+=(_,e)=>Appearance.Drag(this,e);
+        var title=new Label(){Text="Gestión administrativa",Font=new Font("Segoe UI",19,FontStyle.Bold),AutoSize=true,Location=new Point(26,66)};
+        versionLabel.SetBounds(28,105,600,23);versionLabel.ForeColor=appearance["muted"];
+        int logoX=432;
+        foreach(string company in new[]{"gpi","ercon","gps"}){
+            var logo=new PictureBox(){Image=Appearance.Logo(company),SizeMode=PictureBoxSizeMode.Zoom,AccessibleName=company.ToUpperInvariant()};
+            logo.SetBounds(logoX,66,62,32);logoX+=66;
+            logo.Disposed+=(_,_)=>logo.Image?.Dispose();Controls.Add(logo);
+        }
+        var panel=new Panel(){BackColor=appearance["surface"]};panel.SetBounds(26,140,608,145);
+        panel.Paint+=(_,e)=>{using var pen=new Pen(appearance["border"]);e.Graphics.DrawRectangle(pen,0,0,panel.Width-1,panel.Height-1);};
+        stateLabel.Text="COMPROBACIÓN DE VERSIÓN";stateLabel.Font=new Font("Segoe UI",8,FontStyle.Bold);stateLabel.ForeColor=appearance["primary"];stateLabel.SetBounds(16,12,576,20);
+        status.SetBounds(16,35,576,29);status.Font=new Font("Segoe UI",13,FontStyle.Bold);
+        details.SetBounds(16,70,576,46);details.ForeColor=appearance["muted"];
+        progress.BackColor=appearance["surface"];progress.SetBounds(16,124,576,7);progress.Style=ProgressBarStyle.Marquee;
+        panel.Controls.AddRange([stateLabel,status,details,progress]);
+        Setup(primary,"Comprobando…",26,299,230,true);
+        Setup(secondary,"Abrir versión actual",266,299,178,false);
+        Setup(retry,"Reintentar",454,299,180,false);
+        Setup(releases,"Ver Releases",26,339,120,false);
+        releases.Height=22;releases.FlatAppearance.BorderSize=0;releases.ForeColor=appearance["muted"];
+        var footer=new Label(){Text="Canal de actualizaciones · GitHub",TextAlign=ContentAlignment.MiddleRight,ForeColor=appearance["muted"],Font=new Font("Segoe UI",8)};footer.SetBounds(310,339,324,22);
+        Controls.AddRange([bar,title,versionLabel,panel,primary,secondary,retry,releases,footer]);
+        Paint+=(_,e)=>{using var pen=new Pen(appearance["border-strong"]);e.Graphics.DrawRectangle(pen,0,0,ClientSize.Width-1,ClientSize.Height-1);};
         primary.Click+=async (_,_)=>await PrimaryAction();
         secondary.Click+=(_,_)=>OpenApp();
         retry.Click+=async (_,_)=>await Check();
@@ -165,18 +192,21 @@ internal sealed class Launcher : Form
         FormClosing+=(_,_)=>lifetime.Cancel();
     }
     void Setup(Button b,string text,int x,int y,int width,bool main) {
-        b.Text=text;b.SetBounds(x,y,width,35);b.FlatStyle=FlatStyle.Flat;b.FlatAppearance.BorderColor=Color.FromArgb(65,76,91);
-        b.BackColor=main?accent:Color.FromArgb(31,38,49);b.ForeColor=Color.White;b.Cursor=Cursors.Hand;
+        b.Text=text;b.SetBounds(x,y,width,34);b.FlatStyle=FlatStyle.Flat;
+        b.FlatAppearance.BorderColor=appearance["border-strong"];b.FlatAppearance.BorderSize=main?0:1;
+        b.BackColor=appearance[main?"primary":"surface"];b.ForeColor=appearance[main?"primary-text":"text"];
+        b.FlatAppearance.MouseOverBackColor=appearance[main?"primary-hover":"hover"];b.FlatAppearance.MouseDownBackColor=appearance[main?"primary-hover":"selected"];
+        b.Font=new Font("Segoe UI",9,FontStyle.Regular);b.Cursor=Cursors.Hand;
     }
     void SetBusy(bool value) {busy=value;primary.Enabled=!value;secondary.Enabled=!value;retry.Enabled=!value;releases.Enabled=!value;}
     void ShowFailure(string heading,string message) {
         if(IsDisposed || lifetime.IsCancellationRequested)return;
-        SetBusy(false);status.Text=heading;details.Text=message;progress.Style=ProgressBarStyle.Blocks;progress.Value=0;
+        SetBusy(false);stateLabel.Text="REVISAR CONEXIÓN O INSTALACIÓN";stateLabel.ForeColor=appearance["warning"];status.Text=heading;details.Text=message;progress.Style=ProgressBarStyle.Blocks;progress.Value=0;
         primary.Text="Reintentar";retry.Enabled=true;offer=null;downloaded=null;
     }
     async Task Check() {
         if(busy)return;
-        SetBusy(true);offer=null;downloaded=null;status.Text="Comprobando actualizaciones";
+        SetBusy(true);offer=null;downloaded=null;stateLabel.Text="COMPROBACIÓN DE VERSIÓN";stateLabel.ForeColor=appearance["primary"];status.Text="Comprobando actualizaciones";
         details.Text="Consultando el canal de versiones en GitHub…";progress.Style=ProgressBarStyle.Marquee;
         using var timeout=CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);timeout.CancelAfter(TimeSpan.FromSeconds(12));
         try {
@@ -184,10 +214,10 @@ internal sealed class Launcher : Form
             if(IsDisposed||lifetime.IsCancellationRequested)return;
             SetBusy(false);progress.Style=ProgressBarStyle.Blocks;progress.Value=100;
             if(offer==null) {
-                status.Text="Tu aplicación está actualizada";details.Text="Abriendo GPI ERCON GPS…";primary.Text="Abrir aplicación";
+                stateLabel.Text="TODO AL DÍA";stateLabel.ForeColor=appearance["success"];status.Text="Tu aplicación está actualizada";details.Text="Abriendo GPI ERCON GPS…";primary.Text="Abrir aplicación";
                 await Task.Delay(600,lifetime.Token);if(!IsDisposed)OpenApp();
             } else {
-                status.Text="Nueva versión "+offer.Version;details.Text=$"Instalada: {installed}. Descarga: {offer.Size/1048576.0:F1} MB. Puedes actualizar o continuar por ahora.";
+                stateLabel.Text="ACTUALIZACIÓN DISPONIBLE";stateLabel.ForeColor=appearance["primary"];status.Text="Nueva versión "+offer.Version;details.Text=$"Instalada: {installed}. Descarga: {offer.Size/1048576.0:F1} MB. Puedes actualizar o continuar por ahora.";
                 primary.Text="Descargar actualización";progress.Value=0;
             }
         } catch(OperationCanceledException) {ShowFailure("Sin conexión o tiempo agotado","Puedes reintentar o abrir la versión actual sin perder tus datos.");}
@@ -199,12 +229,12 @@ internal sealed class Launcher : Form
         if(offer==null) {await Check();return;}
         var selected=offer;
         if(MessageBox.Show("Descargar el instalador desde GitHub y comprobar su SHA-256. Para instalarlo tendrás que autorizar la instalación normal de Windows. ¿Continuar?","Nueva versión",MessageBoxButtons.YesNo,MessageBoxIcon.Question)!=DialogResult.Yes)return;
-        SetBusy(true);status.Text="Descargando "+selected.Version;details.Text="Verificando tamaño e integridad del archivo.";progress.Style=ProgressBarStyle.Blocks;progress.Value=0;
+        SetBusy(true);stateLabel.Text="DESCARGA EN CURSO";stateLabel.ForeColor=appearance["primary"];status.Text="Descargando "+selected.Version;details.Text="Verificando tamaño e integridad del archivo.";progress.Style=ProgressBarStyle.Blocks;progress.Value=0;
         using var timeout=CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);timeout.CancelAfter(TimeSpan.FromMinutes(15));
         try {
             downloaded=await UpdateService.DownloadAsync(selected,new Progress<int>(n=>{if(!IsDisposed)progress.Value=Math.Clamp(n,0,100);}),timeout.Token);
             if(IsDisposed||lifetime.IsCancellationRequested)return;
-            SetBusy(false);progress.Value=100;status.Text="Instalador verificado";details.Text="Abre la carpeta, cierra el actualizador e instala normalmente. Después inicia GPI otra vez.";
+            SetBusy(false);progress.Value=100;stateLabel.Text="INTEGRIDAD VERIFICADA";stateLabel.ForeColor=appearance["success"];status.Text="Instalador verificado";details.Text="Abre la carpeta, cierra el actualizador e instala normalmente. Después inicia GPI otra vez.";
             primary.Text="Abrir instalador (carpeta)";retry.Enabled=false;
         } catch {ShowFailure("Descarga no completada","No se ejecutó ningún archivo. Puedes reintentar o abrir la versión instalada.");}
     }
