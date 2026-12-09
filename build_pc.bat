@@ -34,7 +34,7 @@ if errorlevel 1 goto :npm_missing
 node -e "const [a,b]=process.versions.node.split('.').map(Number); console.log('Node '+process.version+' / '+process.arch); if(process.arch!=='x64') throw Error('Se requiere Node.js x64'); if(!((a===22 && b>=16)||a===24||a===26)) throw Error('Use Node.js 22.16+, 24 LTS o 26 LTS'); const db=new (require('node:sqlite').DatabaseSync)(':memory:'); db.exec('SELECT 1'); db.close(); console.log('SQLite: OK');" >>"%LOG%" 2>&1
 if errorlevel 1 goto :fail
 
-set "STAGE=1 de 5 - Instalacion de dependencias"
+set "STAGE=1 de 6 - Instalacion de dependencias"
 call :announce
 if not exist "package-lock.json" goto :repair_lock
 call npm ci --include=dev --include=optional --no-audit --no-fund --foreground-scripts >>"%LOG%" 2>&1
@@ -60,7 +60,7 @@ if not exist "package-lock.json" (
 >>"%LOG%" echo REPARACION: instalacion completada.
 :deps_ready
 
-set "STAGE=2 de 5 - Electron y empaquetador"
+set "STAGE=2 de 6 - Electron y empaquetador"
 call :announce
 node -e "const p=require('./package.json').devDependencies||{}; process.exit(p.electron==='44.12.2' && p['electron-builder']==='26.18.0'?0:1)" >>"%LOG%" 2>&1
 if not errorlevel 1 if exist "node_modules\.bin\electron-builder.cmd" if exist "node_modules\electron\dist\electron.exe" goto :tools_ready
@@ -72,17 +72,22 @@ if not exist "node_modules\.bin\electron-builder.cmd" (
   goto :fail
 )
 
-set "STAGE=3 de 5 - Pruebas automatizadas"
+set "STAGE=3 de 6 - Pruebas automatizadas"
 call :announce
 call npm test >>"%LOG%" 2>&1
 if errorlevel 1 goto :fail
 
-set "STAGE=4 de 5 - TypeScript y Vite"
+set "STAGE=4 de 6 - TypeScript y Vite"
 call :announce
 call npm run build >>"%LOG%" 2>&1
 if errorlevel 1 goto :fail
 
-set "STAGE=5 de 5 - Instalador NSIS"
+set "STAGE=5 de 6 - Actualizador independiente (.NET 10 SDK)"
+call :announce
+call npm run build:launcher >>"%LOG%" 2>&1
+if errorlevel 1 goto :fail
+
+set "STAGE=6 de 6 - Instalador NSIS"
 call :announce
 call "node_modules\.bin\electron-builder.cmd" --win nsis --x64 --config electron-builder.json --publish never >>"%LOG%" 2>&1
 if errorlevel 1 goto :fail
