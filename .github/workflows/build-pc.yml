@@ -69,6 +69,10 @@ jobs:
           }
       - name: Preparar empaquetador (versiones probadas en Windows)
         run: npm install --no-save --include=optional electron@44.12.2 electron-builder@26.18.0
+      - name: Excluir referencias antiguas del empaquetado
+        shell: pwsh
+        run: |
+          if (Test-Path public/assets/aistudio) { Remove-Item public/assets/aistudio -Recurse -Force }
       - name: Pruebas y compilacion
         shell: pwsh
         run: |
