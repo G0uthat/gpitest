@@ -1,31 +1,16 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
-  Download,
   Eye,
   EyeOff,
   Lock,
-  Search,
-  ShieldCheck,
-  X,
 } from 'lucide-react';
 import { useApp } from '../store';
 import { hashPassword, verifyPassword } from '../security';
 import { addAudit } from '../services';
 import { Button, Modal } from './UI';
 
-const KONAMI_SEQUENCE = [
-  'ArrowUp',
-  'ArrowUp',
-  'ArrowDown',
-  'ArrowDown',
-  'ArrowLeft',
-  'ArrowRight',
-  'ArrowLeft',
-  'ArrowRight',
-  'b',
-  'a',
-];
+import { createKonamiMatcher } from '../konami';
 
 function isTextInputTarget(target: EventTarget | null): boolean {
   if (!target || !(target instanceof HTMLElement)) return false;
@@ -149,7 +134,7 @@ export function WorkerAuthGateModal() {
   return (
     <Modal
       open={Boolean(authPrompt)}
-      onClose={closeAuthPrompt}
+      onClose={() => { if (!busy) closeAuthPrompt(); }}
       title={
         hasPassword
           ? 'Autorización requerida'
@@ -257,8 +242,7 @@ export function WorkerAuthGateModal() {
 // The sequence is only a discovery shortcut; authorization is still mandatory.
 export function SecretWorkerAuditModal() {
   const { unlocked, authPrompt, tourOpen, commandOpen, konamiModalOpen, setKonamiModalOpen, requestWorkerAuth, recordWorkerLog } = useApp();
-  const seqIndexRef = useRef(0);
-  const lastKeyAt = useRef(0);
+  const matcher = useRef(createKonamiMatcher());
   const blocked = useRef(false);
   blocked.current = !unlocked || Boolean(authPrompt) || tourOpen || commandOpen || konamiModalOpen;
 
@@ -267,35 +251,23 @@ export function SecretWorkerAuditModal() {
     let pending = false;
     const onKeyDown = (e: KeyboardEvent) => {
       if (blocked.current || pending || isTextInputTarget(e.target) || e.ctrlKey || e.altKey || e.metaKey || e.repeat || e.isComposing) {
-        seqIndexRef.current = 0;
+        matcher.current.reset();
         return;
       }
-      const now = Date.now();
-      if (now - lastKeyAt.current > 4000) seqIndexRef.current = 0;
-      lastKeyAt.current = now;
-      const key = e.key.length === 1 ? e.key.toLowerCase() : e.key;
-      if (key === KONAMI_SEQUENCE[seqIndexRef.current]) {
-        seqIndexRef.current += 1;
-        if (seqIndexRef.current === KONAMI_SEQUENCE.length) {
-          seqIndexRef.current = 0;
-          e.preventDefault();
-          pending = true;
-          requestWorkerAuth('Acceso a la bitácora protegida', async () => {
-            if (!active) return;
-            await recordWorkerLog({
-              accion: 'Consulta de log de seguridad',
-              trabajador: 'Sistema',
-              categoria: 'seguridad',
-              detalle: 'Apertura autorizada del registro confidencial',
-            });
-            if (active) setKonamiModalOpen(true);
-          });
-          // The auth prompt prevents another sequence; allow a retry after cancellation.
-          queueMicrotask(() => { pending = false; });
-        }
-      } else {
-        seqIndexRef.current = key === KONAMI_SEQUENCE[0] ? 1 : 0;
-      }
+      if (!matcher.current.push(e.key, Date.now())) return;
+      e.preventDefault();
+      pending = true;
+      requestWorkerAuth('Acceso a la bitácora protegida', async () => {
+        if (!active) return;
+        await recordWorkerLog({
+          accion: 'Consulta de log de seguridad',
+          trabajador: 'Sistema',
+          categoria: 'seguridad',
+          detalle: 'Apertura autorizada del registro confidencial',
+        });
+        if (active) setKonamiModalOpen(true);
+      });
+      queueMicrotask(() => { pending = false; });
     };
     window.addEventListener('keydown', onKeyDown);
     return () => {
