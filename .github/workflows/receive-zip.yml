@@ -47,7 +47,11 @@ jobs:
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           branch="patch/$(sha256sum "$archive" | cut -c1-16)"
           git switch -c "$branch"
-          git add src electron server tests 2>/dev/null || git add -A -- src electron server
+          # Remove only the obsolete reference directory, if explicitly requested by the manifest.
+          if python3 -c 'import json,sys,zipfile; sys.exit(0 if json.loads(zipfile.ZipFile(sys.argv[1]).read("manifest.json")).get("remove_legacy_reference_assets") is True else 1)' "$archive"; then
+            git rm -r --ignore-unmatch -- public/assets/aistudio
+          fi
+          git add -A -- .
           git diff --cached --quiet && { echo 'Sin cambios'; exit 1; }
           git commit -m "Propuesta de parche ZIP"
           git push origin "$branch"
