@@ -294,7 +294,7 @@ export function CalendarioView() {
         <div className="flex flex-wrap items-center gap-3 text-[11.5px] text-[var(--muted)]">
           <span className="inline-flex items-center gap-1.5">
             <span className="w-2.5 h-2.5 rounded-[2px] bg-[var(--danger-bg)] border border-[var(--danger)] inline-block" />
-            Feriado (pago doble)
+            Feriado nacional
           </span>
           <span className="inline-flex items-center gap-1.5 text-amber-400 font-medium">
             <span className="w-2.5 h-2.5 rounded-[2px] bg-amber-500/25 border border-amber-400 inline-block" />

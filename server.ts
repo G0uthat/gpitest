@@ -9,6 +9,13 @@ const PORT = 3000;
 
 async function startServer() {
   const app = express();
+  app.disable('x-powered-by');
+  app.use('/api', (req, res, next) => {
+    const allowedHost = /^(localhost|127\.0\.0\.1)(:3000)?$/.test(req.headers.host || '');
+    const origin = req.headers.origin;
+    if (!allowedHost || (origin && !['http://localhost:3000','http://127.0.0.1:3000'].includes(origin))) { res.sendStatus(403); return; }
+    next();
+  });
   app.use(express.json({ limit: '25mb' }));
 
   app.get('/api/holidays', async (req, res) => {
@@ -18,7 +25,7 @@ async function startServer() {
       const years = rawYears
         .split(',')
         .map((s) => Number(s.trim()))
-        .filter((y) => Number.isInteger(y) && y >= 2017 && y <= 2035);
+        .filter((y) => Number.isInteger(y) && y >= 2017 && y <= 9999).slice(0, 20);
       const result = await fetchPeruHolidays(years.length > 0 ? years : [nowYear, nowYear + 1]);
       res.json(result);
     } catch (err) {
@@ -29,6 +36,8 @@ async function startServer() {
   });
 
   app.post('/api/ocr/attendance', async (req, res) => {
+    const token=process.env.GPI_OCR_TOKEN;
+    if (!token || req.headers.authorization !== `Bearer ${token}`) { res.sendStatus(403); return; }
     try {
       const { dataUrl, monthLabel, year } = (req.body || {}) as {
         dataUrl?: string;
@@ -66,13 +75,13 @@ async function startServer() {
   } else {
     const distDir = path.join(__dirname, 'dist');
     app.use(express.static(distDir));
-    app.get('*', (_req, res) => {
+    app.get('/{*splat}', (_req, res) => {
       res.sendFile(path.join(distDir, 'index.html'));
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
-    console.log(`Servidor activo en http://0.0.0.0:${PORT}`);
+  app.listen(PORT, '127.0.0.1', () => {
+    console.log(`Servidor activo en http://127.0.0.1:${PORT}`);
   });
 }
 

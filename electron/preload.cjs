@@ -2,11 +2,14 @@ const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('electronWindow', {
   isElectron: true,
+  checkUpdates:()=>ipcRenderer.invoke('updates:check'),
+  database: {read:()=>ipcRenderer.invoke('database:read'),migrate:raw=>ipcRenderer.invoke('database:migrate',raw),save:raw=>ipcRenderer.invoke('database:save',raw)},
   minimize: () => ipcRenderer.send('window:minimize'),
   maximizeToggle: () => ipcRenderer.send('window:maximizeToggle'),
   close: () => ipcRenderer.send('window:close'),
   isMaximized: () => ipcRenderer.invoke('window:isMaximized'),
   fetchHolidays: (years) => ipcRenderer.invoke('holidays:fetch', years),
+  ai: {config:p=>ipcRenderer.invoke('ai:config',p),save:p=>ipcRenderer.invoke('ai:save',p),remove:p=>ipcRenderer.invoke('ai:remove',p)},
   ocrAttendance: (payload) => ipcRenderer.invoke('ocr:attendance', payload),
   vault: {
     saveFile: (docId, base64Data) => ipcRenderer.invoke('vault:saveFile', { docId, base64Data }),

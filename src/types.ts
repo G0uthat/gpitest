@@ -223,6 +223,7 @@ export interface AttendanceRecord {
   aprobado: number; // 0 | 1
   nocturno: number; // 0 | 1
   documento: string | null;
+  descansoSustitutorio?: boolean;
 }
 
 export interface JustificationRecord {
@@ -313,6 +314,11 @@ export interface HolidayEntry {
 
 export interface AppSettings {
   theme: 'light' | 'dark';
+  corporateTheme?: 'gpi' | 'ercon' | 'gps' | 'unified';
+  idleMinutes?: number;
+  reduceMotion?: boolean;
+  ocrEngine?: 'local'|'gemini'|'openai';
+  externalOcrPrompt?: string;
   hoverHelp: boolean;
   passwordHash: string;
   passwordPromptCompleted?: boolean;

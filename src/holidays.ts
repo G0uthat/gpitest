@@ -7,7 +7,7 @@ export interface HolidaySyncResponse {
 }
 
 export async function syncOfficialHolidays(years: number[]): Promise<HolidaySyncResponse> {
-  const uniqueYears = Array.from(new Set(years.filter((y) => Number.isInteger(y) && y >= 2017 && y <= 2035)));
+  const uniqueYears = Array.from(new Set(years.filter((y) => Number.isInteger(y) && y >= 2017 && y <= 9999)));
   if (uniqueYears.length === 0) {
     const nowY = new Date().getFullYear();
     uniqueYears.push(nowY, nowY + 1);

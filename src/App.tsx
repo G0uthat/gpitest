@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import type { ModuleName } from './types';
 import { Eye, EyeOff } from 'lucide-react';
 import { AppProvider, useApp } from './store';
 import { Shell } from './components/Shell';
@@ -32,6 +33,8 @@ function Workspace() {
   const {
     db,
     mutate,
+    pid,
+    year,
     module,
     setModule,
     unlocked,
@@ -42,7 +45,10 @@ function Workspace() {
     alertError,
   } = useApp();
 
-  const [importOpen, setImportOpen] = useState(false);
+  const [importSession, setImportSession] = useState<{ origin: ModuleName; pid: number | null; year: number } | null>(null);
+  const importVisible = Boolean(importSession && (module === importSession.origin || module === 'Inicio'));
+  const openImport = () => setImportSession(old => old ? { ...old, origin: module } : { origin: module, pid, year });
+  const suspendImport = () => setModule(module === 'Personal' ? 'Sueldos' : 'Personal');
   const [exportOpen, setExportOpen] = useState(false);
   const [ocrOpen, setOcrOpen] = useState(false);
   const [ocrTargetPayId, setOcrTargetPayId] = useState<string | undefined>(undefined);
@@ -63,16 +69,18 @@ function Workspace() {
   const [setupConfirm, setSetupConfirm] = useState('');
   const [showSetupPw, setShowSetupPw] = useState(false);
   const [submittingAuth, setSubmittingAuth] = useState(false);
+  const [failedAttempts,setFailedAttempts] = useState(0);
+  const [blockedUntil,setBlockedUntil] = useState(0);
 
   const needsFirstRunSetup =
-    !db.settings.passwordHash && !db.settings.passwordPromptCompleted;
+    !db.settings.passwordHash;
 
   if (needsFirstRunSetup) {
     const handleCreateFirstPassword = async (e: React.FormEvent) => {
       e.preventDefault();
       if (submittingAuth) return;
-      if (setupPw.length < 4) {
-        alertError('Contraseña', 'Usa al menos 4 caracteres para crear la contraseña.');
+      if (setupPw.length < 8) {
+        alertError('Contraseña', 'Usa al menos 8 caracteres para crear la contraseña.');
         return;
       }
       if (setupPw !== setupConfirm) {
@@ -99,13 +107,6 @@ function Workspace() {
       }
     };
 
-    const handleSkipFirstPassword = () => {
-      mutate((d) => {
-        d.settings.passwordPromptCompleted = true;
-      });
-      setUnlocked(true);
-      window.setTimeout(() => startTour(null), 180);
-    };
 
     return (
       <div className="h-screen w-screen flex items-center justify-center bg-[var(--bg)] text-[var(--text)] p-4 anim-fade">
@@ -117,13 +118,13 @@ function Workspace() {
           <div className="space-y-1 text-center">
             <h1 className="text-[18px] font-semibold tracking-tight">Bienvenido al sistema</h1>
             <p className="text-[12.5px] text-[var(--muted)]">
-              Opcional: crea una contraseña de acceso para proteger este equipo. Al terminar iniciará el recorrido guiado.
+              Crea una contraseña de acceso para proteger este equipo. Al terminar iniciará el recorrido guiado.
             </p>
           </div>
           <div className="space-y-2.5 text-[13px]">
             <div>
               <label className="block text-[12px] text-[var(--muted)] mb-1">
-                Nueva contraseña (opcional, mín. 4 caracteres)
+                Nueva contraseña (mín. 8 caracteres)
               </label>
               <div className="relative">
                 <input
@@ -161,9 +162,6 @@ function Workspace() {
             <Button type="submit" kind="primary" disabled={submittingAuth} className="w-full">
               Crear contraseña y comenzar recorrido
             </Button>
-            <Button type="button" kind="ghost" onClick={handleSkipFirstPassword} className="w-full">
-              Omitir contraseña por ahora
-            </Button>
           </div>
         </form>
         <GlobalModals />
@@ -175,38 +173,28 @@ function Workspace() {
     const handleUnlock = async (e: React.FormEvent) => {
       e.preventDefault();
       if (submittingAuth) return;
+      if (Date.now() < blockedUntil) { alertError('Acceso','Espera antes de volver a intentar.'); return; }
       setSubmittingAuth(true);
       try {
         const ok = await verifyPassword(lockPw, db.settings.passwordHash);
         if (ok) {
+          setFailedAttempts(0); setBlockedUntil(0);
+          if (!db.settings.passwordHash.startsWith('pbkdf2:')) {
+            const upgraded = await hashPassword(lockPw);
+            mutate(d => { d.settings.passwordHash = upgraded; });
+          }
           setLockPw('');
           setUnlocked(true);
         } else {
+          const attempts = failedAttempts + 1; setFailedAttempts(attempts);
+          if (attempts >= 3) setBlockedUntil(Date.now() + Math.min(300000, 1000 * 2 ** attempts));
           alertError('Acceso', 'Contraseña incorrecta');
         }
-      } finally {
+      } catch (err) { alertError('Acceso', err); } finally {
         setSubmittingAuth(false);
       }
     };
 
-    const handleResetLocalPassword = () => {
-      confirm({
-        title: 'Restablecer acceso local',
-        message:
-          '¿Quitar la contraseña local actual para ingresar al sistema? Tus periodos, trabajadores y registros no se borrarán.',
-        confirmLabel: 'Quitar contraseña y entrar',
-        onConfirm: () => {
-          mutate((d) => {
-            d.settings.passwordHash = '';
-            d.settings.passwordPromptCompleted = true;
-            addAudit(d, 'Contraseña restablecida', 'Bloqueo local retirado desde acceso');
-          });
-          setLockPw('');
-          setUnlocked(true);
-          toast('Acceso restablecido sin pérdida de datos');
-        },
-      });
-    };
 
     return (
       <div className="h-screen w-screen flex items-center justify-center bg-[var(--bg)] text-[var(--text)] p-4 anim-fade">
@@ -242,13 +230,7 @@ function Workspace() {
           <Button type="submit" kind="primary" disabled={submittingAuth} className="w-full">
             Desbloquear
           </Button>
-          <button
-            type="button"
-            onClick={handleResetLocalPassword}
-            className="w-full text-center text-[12px] text-[var(--muted)] hover:text-[var(--primary)] cursor-pointer"
-          >
-            ¿Olvidaste o quieres quitar la contraseña?
-          </button>
+          <p className="text-[12px] text-[var(--muted)] text-center">Si olvidaste la contraseña, conserva tus datos. El acceso no se puede retirar desde esta pantalla.</p>
         </form>
         <GlobalModals />
       </div>
@@ -258,9 +240,16 @@ function Workspace() {
   return (
     <>
       <Shell>
+        {importSession && !importVisible && <div className="mb-2 flex items-center justify-between gap-2 px-3 py-2 border border-[var(--border)] rounded-[6px] bg-[var(--surface)] text-[12px]">
+          <span>Importación Excel en curso · puedes continuar al volver a Inicio.</span>
+          <Button size="sm" onClick={() => setModule('Inicio')}>Volver a importación</Button>
+        </div>}
+        {(module==='Sueldos'||module==='Descuentos y horas extras') && <nav className="flex gap-2 mb-3" aria-label="Gestión salarial"><Button kind={module==='Sueldos'?'primary':'secondary'} onClick={()=>setModule('Sueldos')}>Sueldos</Button><Button kind={module==='Descuentos y horas extras'?'primary':'secondary'} onClick={()=>setModule('Descuentos y horas extras')}>Descuentos y extras</Button></nav>}
+        {(module==='Configuración'||module==='Papelera') && <nav className="flex gap-2 mb-3" aria-label="Sistema"><Button kind={module==='Configuración'?'primary':'secondary'} onClick={()=>setModule('Configuración')}>Configuración</Button><Button kind={module==='Papelera'?'primary':'secondary'} onClick={()=>setModule('Papelera')}>Papelera</Button></nav>}
+
         {module === 'Inicio' && (
           <InicioView
-            onOpenImport={() => setImportOpen(true)}
+            onOpenImport={openImport}
             onOpenExport={() => setExportOpen(true)}
             onOpenOcr={() => {
               setOcrTargetPayId(undefined);
@@ -272,7 +261,7 @@ function Workspace() {
         {module === 'Sueldos' && (
           <SueldosView
             mode="Sueldos"
-            onOpenImport={() => setImportOpen(true)}
+            onOpenImport={openImport}
             onOpenExport={() => setExportOpen(true)}
             onCalculate={(payId, relation) => setCalcTarget({ payId, relation })}
             onOpenPersonProfile={(personId) => {
@@ -299,7 +288,7 @@ function Workspace() {
 
         {module === 'Personal' && (
           <PersonalView
-            onOpenImport={() => setImportOpen(true)}
+            onOpenImport={openImport}
             onOpenDocument={(docId) => {
               setExternalDocId(docId);
               setModule('Lectura de documentos');
@@ -351,7 +340,7 @@ function Workspace() {
       </Shell>
 
       <PeriodWizardModal />
-      <ExcelImportModal open={importOpen} onClose={() => setImportOpen(false)} />
+      {importSession && <ExcelImportModal open hidden={!importVisible} sessionPid={importSession.pid} sessionYear={importSession.year} onSuspend={suspendImport} onClose={() => setImportSession(null)} />}
       <ExcelExportModal open={exportOpen} onClose={() => setExportOpen(false)} />
       <BiometricOcrModal
         open={ocrOpen}
@@ -405,9 +394,7 @@ class AppErrorBoundary extends React.Component<
           <div className="w-full max-w-md bg-[var(--surface)] border border-[var(--border)] rounded-[8px] p-6 shadow-lg space-y-3">
             <h1 className="text-[16px] font-semibold">Se produjo un error inesperado</h1>
             <p className="text-[13px] text-[var(--muted)]">{this.state.error.message}</p>
-            <Button kind="primary" onClick={() => this.setState({ error: null })}>
-              Volver al espacio de trabajo
-            </Button>
+            <button className="border rounded p-2" onClick={() => this.setState({ error: null })}>Reintentar</button>
           </div>
         </div>
       );
@@ -418,10 +405,10 @@ class AppErrorBoundary extends React.Component<
 
 export default function App() {
   return (
-    <AppProvider>
-      <AppErrorBoundary>
+    <AppErrorBoundary>
+      <AppProvider>
         <Workspace />
-      </AppErrorBoundary>
-    </AppProvider>
+      </AppProvider>
+    </AppErrorBoundary>
   );
 }

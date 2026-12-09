@@ -1,5 +1,5 @@
 /**
- * Exact port of motor.py: decimal-safe payroll calculations with HALF_UP rounding
+ * Payroll calculations with HALF_UP rounding (not a complete decimal-arithmetic engine)
  * and attendance mark duration validation.
  */
 
@@ -7,13 +7,22 @@ export function roundHalfUp2(val: number): number {
   // High-precision rounding to 2 decimals using string scaling to avoid float drift
   const sign = val < 0 ? -1 : 1;
   const abs = Math.abs(val);
-  const scaled = Number(Math.round(Number(abs + 'e+2')) + 'e-2');
+  const [mantissa, exponent = '0'] = String(abs).split('e');
+  const scaled = Number(`${Math.round(Number(`${mantissa}e${Number(exponent) + 2}`))}e-2`);
   return sign * scaled;
 }
 
 export function dec(x: unknown): number {
   if (x === '' || x === null || x === undefined) return 0;
-  const n = typeof x === 'number' ? x : Number(String(x).trim().replace(/,/g, ''));
+  let text = String(x).trim();
+  if (text.includes(',') && text.includes('.')) {
+    text = text.lastIndexOf(',') > text.lastIndexOf('.') ? text.replace(/\./g, '').replace(',', '.') : text.replace(/,/g, '');
+  } else if (text.includes(',')) {
+    // A single comma with one or two decimal digits is decimal; standard thousands groups are retained.
+    if (/^[+-]?[1-9]\d{0,2}(,\d{3})+$/.test(text)) text = text.replace(/,/g, '');
+    else text = text.replace(',', '.');
+  }
+  const n = typeof x === 'number' ? x : Number(text);
   if (!Number.isFinite(n)) {
     throw new Error('Número no finito');
   }
@@ -149,7 +158,7 @@ export function extractTimeMarks(raw: unknown): string[] {
     const t = normalizeTimeStr(raw);
     return t ? [t] : [];
   }
-  if (typeof raw === 'number' && Number.isFinite(raw) && raw > 0 && raw < 1) {
+  if (typeof raw === 'number' && Number.isFinite(raw) && raw >= 0 && raw < 1) {
     const t = normalizeTimeStr(raw);
     return t ? [t] : [];
   }
@@ -178,8 +187,8 @@ export function jornadaMin(
   refrigerio: number | string = 0,
   nocturno = false
 ): number {
-  if (marcas.length !== 2 && marcas.length !== 3 && marcas.length !== 4) {
-    throw new Error('Se requieren 2, 3 o 4 marcaciones verificadas');
+  if (marcas.length !== 2 && marcas.length !== 4) {
+    throw new Error('Se requieren 2 o 4 marcaciones verificadas');
   }
   const xs = marcas.map((x) => minutos(x));
   let roll = 0;
@@ -207,14 +216,7 @@ export function jornadaMin(
     );
   }
   let sum = 0;
-  if (out.length === 3) {
-    // 3 marks: continuous span M3 - M1 (missing return-from-lunch punch)
-    sum = out[2] - out[0];
-  } else {
-    for (let i = 0; i < out.length; i += 2) {
-      sum += out[i + 1] - out[i];
-    }
-  }
+  for (let i = 0; i < out.length; i += 2) sum += out[i + 1] - out[i];
   const n = sum - r;
   if (n < 0) {
     throw new Error('Refrigerio superior a jornada');
@@ -305,7 +307,9 @@ export function calcularHorasMensuales(
     const next = dayMap.get(nextDay);
     if (cur.length === 1 && next && next.length === 1 && !consumedNextDays.has(nextDay)) {
       const nextMin = minutos(next[0]);
-      if (nextMin < corteMadrugadaMin) {
+      const startMin = minutos(cur[0]);
+      const duration = 1440 - startMin + nextMin;
+      if (startMin >= 18 * 60 && nextMin <= corteMadrugadaMin && duration <= 12 * 60) {
         overnightPairs.set(day, { outMark: next[0], nextDay });
         consumedNextDays.set(nextDay, day);
       }
@@ -381,7 +385,7 @@ export function calcularHorasMensuales(
       continue;
     }
 
-    if (orig.length === 1) {
+    if (orig.length === 1 || orig.length === 3) {
       diasPorRevisar++;
       breakdown.push({
         dia: day,
@@ -392,21 +396,21 @@ export function calcularHorasMensuales(
         brutasLabel: '0 h 00 min',
         netasLabel: '0 h 00 min',
         estado: 'REVISAR',
-        nota: 'REVISAR (1 sola marca)',
+        nota: `REVISAR (${orig.length} marcas, falta una marcación)`,
         nocturno: false,
         refrigerioAplicadoMin: 0,
       });
       continue;
     }
 
-    if (orig.length === 2 || orig.length === 3 || orig.length === 4) {
+    if (orig.length === 2 || orig.length === 4) {
       try {
         const isNightRoll =
           nocturnoDaySet.has(day) ||
-          (orig.length === 2 && minutos(orig[1]) < minutos(orig[0]) && minutos(orig[1]) < corteMadrugadaMin);
+          (orig.length === 2 && minutos(orig[1]) < minutos(orig[0]) && minutos(orig[1]) <= corteMadrugadaMin && minutos(orig[0]) >= 18 * 60);
         const brutasMin = jornadaMin(orig, 0, isNightRoll);
         const deductLunch =
-          (orig.length === 2 || orig.length === 3) && brutasMin >= umbralJornadaMin
+          orig.length === 2 && brutasMin >= umbralJornadaMin
             ? refrigerioMin
             : 0;
         const netasMin = Math.max(0, brutasMin - deductLunch);
@@ -428,9 +432,7 @@ export function calcularHorasMensuales(
             ? `Turno nocturno (${orig[0]} → ${orig[orig.length - 1]})`
             : orig.length === 4
               ? 'Pausa descontada (4 marcas)'
-              : orig.length === 3
-                ? '3 marcas (M3−M1 corrido)'
-                : deductLunch > 0
+              : deductLunch > 0
                   ? `2 marcas (−${deductLunch}m ref.)`
                   : '2 marcas',
           nocturno: isNightRoll && minutos(orig[orig.length - 1]) < minutos(orig[0]),

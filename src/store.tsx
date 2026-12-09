@@ -6,7 +6,7 @@ import type {
   WorkerSecurityLogEntry,
 } from './types';
 import { MONTHS } from './types';
-import { createSeedDatabase } from './seed';
+import { emptyDatabase, validateDatabase } from './databaseValidation';
 import { syncOfficialHolidays } from './holidays';
 import { uid } from './services';
 import {
@@ -17,7 +17,21 @@ import {
 } from './vault';
 
 const STORAGE_KEY = 'gpi_ercon_web_db_v54';
-const SESSION_UNLOCK_KEY = 'gpi_ercon_session_unlocked_v1';
+let initialDesktopDatabase: AppDatabase | undefined;
+export async function prepareDesktopDatabase() {
+  const bridge=window.electronWindow?.database;
+  if (!bridge) return;
+  const existing=await bridge.read();
+  if (existing !== null) { initialDesktopDatabase=validateDatabase(JSON.parse(existing)); return; }
+  const legacy=localStorage.getItem(STORAGE_KEY);
+  const initial=legacy !== null ? validateDatabase(JSON.parse(legacy)) : emptyDatabase();
+  await bridge.migrate(legacy ?? JSON.stringify(initial));
+  const verified=await bridge.read();
+  if(verified !== (legacy ?? JSON.stringify(initial))) throw new Error('Migración no verificada; los datos originales se mantienen.');
+  initialDesktopDatabase=initial;
+  // Retain the original legacy key in this beta for safe rollback.
+}
+
 
 function normalizeDatabase(parsed: AppDatabase): AppDatabase {
   return {
@@ -26,8 +40,10 @@ function normalizeDatabase(parsed: AppDatabase): AppDatabase {
     workerDocs: Array.isArray(parsed.workerDocs) ? parsed.workerDocs : [],
     workerSecurityLogs: Array.isArray(parsed.workerSecurityLogs) ? parsed.workerSecurityLogs : [],
     settings: {
+      ...parsed.settings,
       theme: parsed.settings?.theme === 'light' ? 'light' : 'dark',
       hoverHelp: parsed.settings?.hoverHelp ?? true,
+      idleMinutes: parsed.settings?.idleMinutes ?? 15,
       passwordHash: parsed.settings?.passwordHash ?? '',
       passwordPromptCompleted: parsed.settings?.passwordPromptCompleted,
       holidays: Array.isArray(parsed.settings?.holidays) ? parsed.settings.holidays : [],
@@ -38,18 +54,17 @@ function normalizeDatabase(parsed: AppDatabase): AppDatabase {
 }
 
 function loadDatabase(): AppDatabase {
+  if (initialDesktopDatabase) return normalizeDatabase(initialDesktopDatabase);
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (raw) {
       const parsed = JSON.parse(raw) as AppDatabase;
-      if (parsed && Array.isArray(parsed.periods) && Array.isArray(parsed.pays)) {
-        return normalizeDatabase(parsed);
-      }
+      return normalizeDatabase(validateDatabase(parsed));
     }
   } catch {
-    // Fallback to seed
+    throw new Error('No se pudo leer la base anterior. No se ha sobrescrito. Recupera una copia antes de continuar.');
   }
-  return createSeedDatabase();
+  return emptyDatabase();
 }
 
 export interface ConfirmState {
@@ -81,6 +96,7 @@ interface AppContextValue {
   setPid: (id: number | null) => void;
   selectPeriod: (y: number, periodId: number | null) => void;
   statusMessage: string;
+  saveStatus: string;
   notify: (msg: string) => void;
   toast: (text: string, tone?: ToastItem['tone']) => void;
   toasts: ToastItem[];
@@ -203,6 +219,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     return active[active.length - 1]?.id ?? null;
   });
 
+  const [saveStatus,setSaveStatus] = useState('Guardado pendiente');
   const [statusMessage, setStatusMessage] = useState<string>('Listo');
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const [confirmState, setConfirmState] = useState<ConfirmState | null>(null);
@@ -233,39 +250,54 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [konamiModalOpen, setKonamiModalOpen] = useState<boolean>(false);
   const [unlocked, setUnlockedState] = useState<boolean>(() => {
     if (!db.settings.passwordHash) return true;
-    try {
-      return sessionStorage.getItem(SESSION_UNLOCK_KEY) === '1';
-    } catch {
-      return false;
-    }
+    return false;
   });
 
   const setUnlocked = useCallback((nextUnlocked: boolean) => {
     setUnlockedState(nextUnlocked);
-    try {
-      if (nextUnlocked) sessionStorage.setItem(SESSION_UNLOCK_KEY, '1');
-      else sessionStorage.removeItem(SESSION_UNLOCK_KEY);
-    } catch {
-      // Ignore storage error
-    }
+
   }, []);
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', db.settings.theme);
+    document.documentElement.setAttribute('data-corporate', db.settings.corporateTheme || 'unified');
+    document.documentElement.toggleAttribute('data-reduce-motion', !!db.settings.reduceMotion);
     if (db.settings.theme === 'dark') {
       document.documentElement.classList.add('dark');
     } else {
       document.documentElement.classList.remove('dark');
     }
-  }, [db.settings.theme]);
+  }, [db.settings.theme, db.settings.corporateTheme, db.settings.reduceMotion]);
+
+  const saveQueue = useRef<Promise<unknown>>(Promise.resolve());
+  const saveRevision = useRef(0);
+  const dirty = useRef(false);
+  useEffect(() => {
+    const revision=++saveRevision.current;
+    dirty.current=true; setSaveStatus('Guardando cambios…');
+    const persist = async () => {
+      const raw=JSON.stringify(db);
+      const bridge=window.electronWindow?.database;
+      if (bridge) { if(!(await bridge.save(raw))) throw new Error('Guardado no confirmado'); }
+      else localStorage.setItem(STORAGE_KEY,raw);
+    };
+    const task=saveQueue.current.catch(()=>{}).then(persist);
+    saveQueue.current=task;
+    void task.then(()=>{if(saveRevision.current===revision){dirty.current=false;setSaveStatus('Cambios guardados');}},()=>{if(saveRevision.current===revision)setSaveStatus('ERROR: cambios sin guardar');});
+  },[db]);
+  useEffect(()=>{
+    const protect=(e:BeforeUnloadEvent)=>{if(dirty.current){e.preventDefault();e.returnValue='';}};
+    window.addEventListener('beforeunload',protect);return()=>window.removeEventListener('beforeunload',protect);
+  },[]);
 
   useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(db));
-    } catch {
-      // Ignore quota errors
-    }
-  }, [db]);
+    if (!unlocked || !db.settings.passwordHash || !db.settings.idleMinutes) return;
+    let timer: ReturnType<typeof setTimeout>;
+    const reset = () => { clearTimeout(timer); timer = setTimeout(() => setUnlocked(false), (db.settings.idleMinutes || 15) * 60000); };
+    const events = ['pointerdown','keydown','pointermove'];
+    events.forEach(e => window.addEventListener(e, reset, {passive:true})); reset();
+    return () => { clearTimeout(timer); events.forEach(e => window.removeEventListener(e, reset)); };
+  }, [unlocked, db.settings.passwordHash, db.settings.idleMinutes, setUnlocked]);
 
   const [holidaysLoading, setHolidaysLoading] = useState<boolean>(false);
 
@@ -275,12 +307,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const mutate = useCallback((fn: (draft: AppDatabase) => void) => {
     const draft: AppDatabase = JSON.parse(JSON.stringify(dbRef.current));
     fn(draft);
+    dirty.current=true;
     dbRef.current = draft;
     setDb(draft);
   }, []);
 
   const replaceDb = useCallback((nextRaw: AppDatabase) => {
-    const next = normalizeDatabase(nextRaw);
+    const next = normalizeDatabase(validateDatabase(nextRaw));
+    dirty.current=true;
     dbRef.current = next;
     setDb(next);
     setUnlocked(!next.settings.passwordHash);
@@ -314,6 +348,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       setToasts((prev) => prev.filter((t) => t.id !== id));
     }, 3200);
   }, []);
+
+  useEffect(()=>{
+    let active=true;
+    const check=window.electronWindow?.checkUpdates;
+    if(check)void check().then(result=>{if(active&&result.state==='available')toast(`Nueva versión ${result.latest} disponible. Consulta Configuración → Actualizaciones.`, 'neutral');},()=>{});
+    return()=>{active=false;};
+  },[toast]);
 
   const confirm = useCallback((opts: ConfirmState) => {
     setConfirmState(opts);
@@ -461,6 +502,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         setPid,
         selectPeriod,
         statusMessage,
+        saveStatus,
         notify: setStatusMessage,
         toast,
         toasts,
