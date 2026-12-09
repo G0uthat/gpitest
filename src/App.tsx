@@ -37,6 +37,8 @@ function Workspace() {
     year,
     module,
     setModule,
+    konamiModalOpen,
+    setKonamiModalOpen,
     unlocked,
     setUnlocked,
     startTour,
@@ -46,7 +48,7 @@ function Workspace() {
   } = useApp();
 
   const [importSession, setImportSession] = useState<{ origin: ModuleName; pid: number | null; year: number } | null>(null);
-  const importVisible = Boolean(importSession && (module === importSession.origin || module === 'Inicio'));
+  const importVisible = Boolean(!konamiModalOpen && importSession && (module === importSession.origin || module === 'Inicio'));
   const openImport = () => setImportSession(old => old ? { ...old, origin: module } : { origin: module, pid, year });
   const suspendImport = () => setModule(module === 'Personal' ? 'Sueldos' : 'Personal');
   const [exportOpen, setExportOpen] = useState(false);
@@ -240,12 +242,15 @@ function Workspace() {
   return (
     <>
       <Shell>
+        {konamiModalOpen ? (
+          <ReportesView onOpenExport={() => setExportOpen(true)} onClose={() => setKonamiModalOpen(false)} />
+        ) : (<>
         {importSession && !importVisible && <div className="mb-2 flex items-center justify-between gap-2 px-3 py-2 border border-[var(--border)] rounded-[6px] bg-[var(--surface)] text-[12px]">
           <span>Importación Excel en curso · puedes continuar al volver a Inicio.</span>
           <Button size="sm" onClick={() => setModule('Inicio')}>Volver a importación</Button>
         </div>}
         {(module==='Sueldos'||module==='Descuentos y horas extras') && <nav className="flex gap-2 mb-3" aria-label="Gestión salarial"><Button kind={module==='Sueldos'?'primary':'secondary'} onClick={()=>setModule('Sueldos')}>Sueldos</Button><Button kind={module==='Descuentos y horas extras'?'primary':'secondary'} onClick={()=>setModule('Descuentos y horas extras')}>Descuentos y extras</Button></nav>}
-        {(module==='Configuración'||module==='Papelera') && <nav className="flex gap-2 mb-3" aria-label="Sistema"><Button kind={module==='Configuración'?'primary':'secondary'} onClick={()=>setModule('Configuración')}>Configuración</Button><Button kind={module==='Papelera'?'primary':'secondary'} onClick={()=>setModule('Papelera')}>Papelera</Button></nav>}
+        {(module==='Configuración'||module==='Papelera'||module==='Historial') && <nav className="flex gap-2 mb-3" aria-label="Sistema"><Button kind={module==='Configuración'?'primary':'secondary'} onClick={()=>setModule('Configuración')}>Configuración</Button><Button kind={module==='Historial'?'primary':'secondary'} onClick={()=>setModule('Historial')}>Historial</Button><Button kind={module==='Papelera'?'primary':'secondary'} onClick={()=>setModule('Papelera')}>Papelera</Button></nav>}
 
         {module === 'Inicio' && (
           <InicioView
@@ -280,10 +285,6 @@ function Workspace() {
               setModule('Personal');
             }}
           />
-        )}
-
-        {module === 'Reportes' && (
-          <ReportesView onOpenExport={() => setExportOpen(true)} />
         )}
 
         {module === 'Personal' && (
@@ -337,6 +338,7 @@ function Workspace() {
         {module === 'Papelera' && <PapeleraView />}
 
         {module === 'Configuración' && <ConfiguracionView />}
+        </>)}
       </Shell>
 
       <PeriodWizardModal />

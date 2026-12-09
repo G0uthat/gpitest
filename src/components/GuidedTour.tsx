@@ -353,7 +353,7 @@ export const MODULE_GUIDES: Record<ModuleName, TourStep[]> = {
       module: 'Historial',
       target: 'historial-header',
       title: 'Histórico multi-periodo (sin modificar el pasado)',
-      body: 'A diferencia de Reportes (que audita eventos de seguridad y cambios), Historial reúne la evolución comparativa de todos los meses registrados para consultar vínculos, liquidaciones y retiros sin alterar periodos cerrados. Puedes exportar la pestaña activa a Excel o PDF.',
+      body: 'En Configuración → Historial se reúne la evolución comparativa de todos los meses registrados para consultar vínculos, liquidaciones y retiros sin alterar periodos cerrados. Puedes exportar la pestaña activa a Excel o PDF.',
       tip: 'El filtro de Empresa en la barra superior también filtra todos los resúmenes y tablas de esta vista.',
     },
     {
@@ -386,36 +386,7 @@ export const MODULE_GUIDES: Record<ModuleName, TourStep[]> = {
     },
   ],
 
-  Reportes: [
-    {
-      module: 'Reportes',
-      target: 'reportes-header',
-      title: 'Exportaciones ejecutivas y reporte de bitácora',
-      body: 'Desde arriba puedes generar el Exportar plano de nómina del mes, descargar la Plantilla V3 del periodo activo o exportar la tabla filtrada de incidencias y cambios en Excel (.xlsx), CSV o PDF listo para imprimir o archivar.',
-      tip: 'Las exportaciones Excel, CSV y PDF de esta pantalla respetan exactamente los filtros de fecha, empresa y categoría aplicados.',
-    },
-    {
-      module: 'Reportes',
-      target: 'reportes-cards',
-      title: 'Resumen del mes, archivo solo-app e integridad',
-      body: 'La primera tarjeta resume la nómina del mes seleccionado. Las otras tres muestran el estado de auditoría: cuántas líneas cifradas contiene el archivo protegido bitacora_cambios_gpi.gpitxt (que solo interpreta la app), cuántos intentos de contraseña incorrecta hubo y si la cadena SHA-256 está íntegra.',
-      tip: 'Si se detecta algún intento de contraseña incorrecta, la tercera tarjeta se resalta en rojo al instante.',
-    },
-    {
-      module: 'Reportes',
-      target: 'reportes-filters',
-      title: 'Filtros por fecha, hora, categoría y motivo',
-      body: 'Combina el buscador por texto libre con filtros por Empresa, Categoría (Contraseña incorrecta / Seguridad, Planilla / RH / Sueldos, Personal y Ficha, Asistencia, Documentos), rango de fechas Desde y Hasta, casillas Solo clave incorrecta y Solo con ¿Por qué?, y botón de orden Recientes/Antiguos.',
-      tip: 'Marca "Solo clave incorrecta" para auditar en un clic todos los intentos fallidos de ingreso o desbloqueo.',
-    },
-    {
-      module: 'Reportes',
-      target: 'reportes-table',
-      title: 'Bitácora cronológica con Fecha, Hora y detalle exacto',
-      body: 'Muestra en orden cronológico la Fecha, Hora exacta, Categoría, Acción realizada (las claves incorrectas se destacan en rojo), Trabajador/Empresa, el "¿Por qué?" cuando existió retiro o baja, el detalle específico (por ejemplo cambios Antes → Después en sueldos o fichas) y si se leyó desde el TXT protegido.',
-      tip: 'Si un cambio de sueldo o ficha se editó con autorización, aquí queda constancia exacta de qué valor cambió y a qué hora.',
-    },
-  ],
+  Reportes: [],
 
   Papelera: [
     {
@@ -459,9 +430,9 @@ export const MODULE_GUIDES: Record<ModuleName, TourStep[]> = {
     {
       module: 'Configuración',
       target: 'config-admin',
-      title: 'Contraseña local, bloqueo, auditoría y demo',
-      body: 'Contraseña local define o cambia la clave que protege el acceso y las operaciones sensibles sobre trabajadores, sueldos y documentos. Bloquear sesión cierra la pantalla inmediatamente hasta volver a ingresarla. Ver auditoría muestra el historial general del sistema y Restablecer demo recarga los datos iniciales de prueba.',
-      tip: 'Usa "Restablecer demo" únicamente si deseas reiniciar por completo la base de demostración local.',
+      title: 'Contraseña local, bloqueo e historial',
+      body: 'Contraseña local define o cambia la clave que protege el acceso y las operaciones sensibles sobre trabajadores, sueldos y documentos. Bloquear sesión cierra la pantalla inmediatamente hasta volver a ingresarla. Historial reúne los periodos, pagos y liquidaciones.',
+      tip: 'Usa la pestaña Historial de Configuración para consultar periodos anteriores.',
     },
   ],
 };

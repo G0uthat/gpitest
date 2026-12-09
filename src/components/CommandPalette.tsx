@@ -78,8 +78,7 @@ export function CommandPalette() {
       { module: 'Lectura de documentos', label: 'Ir a Documentos', hint: 'Capturas y OCR', icon: FileScan },
       { module: 'Descuentos y horas extras', label: 'Ir a Descuentos y extras', hint: 'Faltas, adelantos y horas', icon: SlidersHorizontal },
       { module: 'Calendario de oficina', label: 'Ir a Calendario de oficina', hint: 'Eventos y cumpleaños', icon: Calendar },
-      { module: 'Historial', label: 'Ir a Historial', hint: 'Todos los periodos', icon: History },
-      { module: 'Reportes', label: 'Ir a Reportes', hint: 'Exportar XLSX, CSV y PDF', icon: FileSpreadsheet },
+      { module: 'Historial', label: 'Configuración / Historial', hint: 'Todos los periodos', icon: History },
       { module: 'Papelera', label: 'Ir a Papelera', hint: 'Recuperar eliminados', icon: Trash2 },
       { module: 'Configuración', label: 'Ir a Configuración', hint: 'Tema, cierres y respaldos', icon: Settings },
     ];
