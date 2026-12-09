@@ -1,68 +1,138 @@
-name: Build PC Sin Bordes (Windows EXE)
+name: Windows - Build y Release
 
 on:
-  workflow_dispatch:
-    inputs:
-      build_type:
-        description: 'Formato de salida para Windows'
-        required: true
-        default: 'both'
-        type: choice
-        options:
-          - both
-          - portable
-          - nsis
+  pull_request:
+    branches: [main]
   push:
+    branches: [main]
+    paths:
+      - package.json
     tags:
       - 'v*'
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publicar Release (solo desde main o una etiqueta v)
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
-  build-windows-pc:
-    name: Empaquetar Windows EXE sin bordes
+  build:
     runs-on: windows-latest
-
+    timeout-minutes: 35
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      publish: ${{ steps.meta.outputs.publish }}
     steps:
-      - name: Descargar codigo
-        uses: actions/checkout@v4
-
-      - name: Configurar Node.js 20
-        uses: actions/setup-node@v4
+      - uses: actions/checkout@v4
         with:
-          node-version: '20'
-          cache: 'npm'
-
-      - name: Instalar dependencias de la app
-        run: npm ci
-
-      - name: Verificar tipos y compilar aplicacion
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Verificar version y alcance
+        id: meta
+        shell: pwsh
+        env:
+          EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          REQUEST_PUBLISH: ${{ inputs.publish }}
         run: |
-          npm run lint
+          $pkg = Get-Content package.json -Raw | ConvertFrom-Json
+          $v = $pkg.version
+          if ($v -notmatch '^\d+\.\d+\.\d+(-beta\.\d+)?$') { throw "Version no admitida: $v" }
+          # PowerShell uses environment variables rather than GitHub expression interpolation.
+          $publish = ($env:REF -like 'refs/tags/v*') -or ($env:EVENT -eq 'push' -and $env:REF -eq 'refs/heads/main') -or ($env:EVENT -eq 'workflow_dispatch' -and $env:REQUEST_PUBLISH -eq 'true')
+          if ($publish -and $env:REF -ne 'refs/heads/main' -and $env:REF -ne "refs/tags/v$v") { throw 'Publicacion solo desde main o la etiqueta correspondiente' }
+          if ($env:REF -like 'refs/tags/*' -and $env:REF -ne "refs/tags/v$v") { throw 'Etiqueta no coincide con package.json' }
+          if ($publish -and -not $pkg.scripts.test) { throw 'La publicacion requiere una suite npm test' }
+          "version=$v" >> $env:GITHUB_OUTPUT
+          "publish=$($publish.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
+      - name: Instalar dependencias y reparar lock si esta desincronizado
+        shell: pwsh
+        run: |
+          npm ci --include=optional 2>&1 | Tee-Object -FilePath npm-ci.log
+          if ($LASTEXITCODE -ne 0) {
+            if (-not (Select-String -Path npm-ci.log -Pattern 'EUSAGE|can only install packages when' -Quiet)) { throw 'npm ci fallo; revisar registro' }
+            if (Test-Path node_modules) { Remove-Item node_modules -Recurse -Force }
+            npm install --package-lock-only --include=optional
+            if ($LASTEXITCODE -ne 0) { throw 'No se pudo reparar el lock' }
+            npm ci --include=optional
+            if ($LASTEXITCODE -ne 0) { throw 'Instalacion fallida' }
+          }
+      - name: Preparar empaquetador (versiones probadas en Windows)
+        run: npm install --no-save --include=optional electron@44.12.2 electron-builder@26.18.0
+      - name: Pruebas y compilacion
+        shell: pwsh
+        run: |
+          npm run test --if-present
+          if ($LASTEXITCODE -ne 0) { throw 'Pruebas fallidas' }
           npm run build
-
-      - name: Instalar Electron y electron-builder (sin modificar package.json)
-        run: npm install --no-save electron electron-builder
-
-      - name: Generar ejecutable PC sin bordes (${{ inputs.build_type || 'both' }})
+          if ($LASTEXITCODE -ne 0) { throw 'Compilacion fallida' }
+      - name: Instalador NSIS
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+        run: npx --no-install electron-builder --win nsis --x64 --config electron-builder.json --publish never
+      - name: Verificar instalador y generar SHA256
+        shell: pwsh
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
         run: |
-          $mode = "${{ inputs.build_type }}"
-          if (-not $mode) { $mode = "both" }
-          if ($mode -eq "portable") {
-            npx electron-builder --win portable --x64 --config electron-builder.json
-          } elseif ($mode -eq "nsis") {
-            npx electron-builder --win nsis --x64 --config electron-builder.json
-          } else {
-            npx electron-builder --win portable nsis --x64 --config electron-builder.json
-          }
-
-      - name: Subir ejecutables generados
-        uses: actions/upload-artifact@v4
+          $f = Get-Item "release/GPI-ERCON-Gestion-Setup-$env:VERSION.exe" -ErrorAction Stop
+          if ($f.Length -eq 0) { throw 'Instalador vacio' }
+          $hash = (Get-FileHash $f.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  $($f.Name)" | Set-Content -Encoding ascii release/SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
         with:
-          name: GPI-ERCON-PC-SinBordes
-          path: release/*.exe
+          name: windows-installer
+          path: |
+            release/*-Setup-*.exe
+            release/*.blockmap
+            release/SHA256SUMS.txt
           if-no-files-found: error
-          retention-days: 30
+          retention-days: 14
+
+  release:
+    needs: build
+    if: needs.build.outputs.publish == 'true' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-installer
+          path: artifacts
+      - name: Crear Release sin sobrescribir versiones existentes
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          VERSION: ${{ needs.build.outputs.version }}
+          COMMIT: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          cd artifacts
+          sha256sum -c SHA256SUMS.txt
+          tag="v$VERSION"
+          if gh release view "$tag" --repo "$REPO" >/dev/null 2>&1; then
+            echo "La Release $tag ya existe; no se modifica."
+            exit 0
+          fi
+          # No reutilizar una etiqueta que apunte a otro commit.
+          if [[ "$(git ls-remote "https://github.com/$REPO.git" "refs/tags/$tag" "refs/tags/$tag^{}" | wc -l)" -gt 0 ]]; then
+            actual="$(gh api "repos/$REPO/commits/$tag" --jq .sha)"
+            test "$actual" = "$COMMIT"
+          fi
+          shopt -s nullglob
+          assets=( *.exe *.blockmap SHA256SUMS.txt )
+          opts=()
+          if [[ "$VERSION" == *-beta.* ]]; then opts+=(--prerelease --latest=false); fi
+          gh release create "$tag" "${assets[@]}" --repo "$REPO" --target "$COMMIT" --title "GPI ERCON GPS $VERSION" --generate-notes "${opts[@]}"
