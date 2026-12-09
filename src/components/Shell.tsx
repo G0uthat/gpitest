@@ -46,32 +46,10 @@ const GROUPS: {
   title: string;
   items: { name: ModuleName; label: string; icon: React.ComponentType<{ className?: string }> }[];
 }[] = [
-  {
-    title: 'Operación diaria',
-    items: [
-      { name: 'Inicio', label: 'Inicio', icon: Home },
-      { name: 'Sueldos', label: 'Sueldos', icon: Wallet },
-      { name: 'Asistencia', label: 'Asistencia', icon: Clock },
-      { name: 'Lectura de documentos', label: 'Documentos', icon: FileScan },
-      { name: 'Personal', label: 'Personal', icon: Users },
-    ],
-  },
-  {
-    title: 'Control y análisis',
-    items: [
-      { name: 'Descuentos y horas extras', label: 'Descuentos y extras', icon: SlidersHorizontal },
-      { name: 'Calendario de oficina', label: 'Calendario', icon: Calendar },
-      { name: 'Historial', label: 'Historial', icon: History },
-      { name: 'Reportes', label: 'Reportes', icon: FileSpreadsheet },
-    ],
-  },
-  {
-    title: 'Sistema',
-    items: [
-      { name: 'Papelera', label: 'Papelera', icon: Trash2 },
-      { name: 'Configuración', label: 'Configuración', icon: Settings },
-    ],
-  },
+  {title:'General',items:[{name:'Inicio',label:'Inicio',icon:Home},{name:'Personal',label:'Personal',icon:Users}]},
+  {title:'Gestión mensual',items:[{name:'Asistencia',label:'Asistencia',icon:Clock},{name:'Sueldos',label:'Sueldos',icon:Wallet},{name:'Calendario de oficina',label:'Calendario',icon:Calendar},{name:'Lectura de documentos',label:'Documentos',icon:FileScan}]},
+  {title:'Consultas',items:[{name:'Historial',label:'Historial',icon:History},{name:'Reportes',label:'Reportes',icon:FileSpreadsheet}]},
+  {title:'Sistema',items:[{name:'Configuración',label:'Configuración',icon:Settings}]},
 ];
 
 const ALL_MODULES = GROUPS.flatMap((g) => g.items.map((i) => i.name));
@@ -88,6 +66,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
     pid,
     selectPeriod,
     statusMessage,
+    saveStatus,
     notify,
     setNewMonthModalOpen,
     setHelpModalOpen,
@@ -365,7 +344,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
               <div className="space-y-0.5">
                 {group.items.map((item) => {
                   const Icon = item.icon;
-                  const active = module === item.name;
+                  const active = module === item.name || (module === 'Descuentos y horas extras' && item.name === 'Sueldos') || (module === 'Papelera' && item.name === 'Configuración');
                   const count = badgeCount(item.name);
                   return (
                     <button
@@ -716,7 +695,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
 
         {/* Quiet Footer */}
         <footer className="shrink-0 bg-[var(--surface)] border-t border-[var(--border)] px-4 py-1.5 flex items-center justify-between text-[12px] text-[var(--muted)]">
-          <div className="truncate pr-4">{statusMessage}</div>
+          <div className="truncate pr-4">{statusMessage} · <span className={saveStatus.startsWith('ERROR') ? 'text-[var(--danger)]' : 'text-[var(--muted)]'} role="status">{saveStatus}</span></div>
           <div className="flex items-center gap-2 shrink-0">
             <Button size="sm" kind="ghost" onClick={() => setShortcutsModalOpen(true)}>
               <Keyboard className="w-3.5 h-3.5" />

@@ -15,6 +15,8 @@ export interface ElectronVaultAPI {
 
 export interface ElectronWindowAPI {
   isElectron: boolean;
+  checkUpdates?:()=>Promise<{state:'available'|'current'|'unavailable';installed:string;latest?:string;releaseUrl:string}>;
+  database?: {read:()=>Promise<string|null>;migrate:(raw:string)=>Promise<boolean>;save:(raw:string)=>Promise<boolean>};
   minimize: () => void;
   maximizeToggle: () => void;
   close: () => void;
@@ -22,11 +24,18 @@ export interface ElectronWindowAPI {
   fetchHolidays?: (
     years: number[]
   ) => Promise<{ holidays: HolidayEntry[]; syncedAt: string; source: string }>;
+  ai?: {
+    config:(provider:'gemini'|'openai')=>Promise<{configured:boolean;model:string}>;
+    save:(payload:{provider:'gemini'|'openai';model:string;key:string})=>Promise<{configured:boolean;model:string}>;
+    remove:(provider:'gemini'|'openai')=>Promise<{configured:boolean;model:string}>;
+  };
   ocrAttendance?: (payload: {
     dataUrl: string;
     monthLabel: string;
     year: number;
-  }) => Promise<{ unavailable?: boolean } | null>;
+    provider?: 'gemini'|'openai';
+    authorized?: boolean;
+  }) => Promise<unknown>;
   vault?: ElectronVaultAPI;
   onMaximizedChange: (cb: (maximized: boolean) => void) => () => void;
 }

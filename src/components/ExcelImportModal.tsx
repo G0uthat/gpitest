@@ -1,10 +1,13 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, ArrowRight, CheckCircle2, ShieldCheck, Upload } from 'lucide-react';
 import { MONTHS } from '../types';
+import { refreshWorkerRoster } from '../workerDirectory';
 import { useApp } from '../store';
 import { addAudit, createPreImportBackup } from '../services';
 import {
   commitScannedSchedules,
+  defaultBrowserOcrImageFn,
+  type SheetOcrImageResult,
   importWorkbook,
   inspectWorkbook,
   scanWorkbookSchedulesAsync,
@@ -24,14 +27,27 @@ type ImportTargetMode = 'current' | 'new_month' | 'template_period';
 
 export function ExcelImportModal({
   open,
+  hidden = false,
+  sessionPid,
+  sessionYear,
+  onSuspend,
   onClose,
 }: {
   open: boolean;
+  hidden?: boolean;
+  sessionPid: number | null;
+  sessionYear: number;
+  onSuspend: () => void;
   onClose: () => void;
 }) {
-  const { db, mutate, pid, year, company, setCompany, selectPeriod, toast, alertError, notify } = useApp();
+  const { db, mutate, company, setCompany, selectPeriod, toast, alertError, notify } = useApp();
+  const pid = sessionPid;
+  const year = sessionYear;
   const fileRef = useRef<HTMLInputElement>(null);
   const scanSeqRef = useRef(0);
+  // The baseline is captured once per import; a new worker must never be silently removed by a replacement.
+  const baselinePayIds = useRef(new Set(db.pays.map(p => p.id)));
+  useEffect(() => () => { scanSeqRef.current++; }, []);
 
   const [step, setStep] = useState<1 | 2>(1);
   const [fileName, setFileName] = useState<string>('');
@@ -97,7 +113,8 @@ export function ExcelImportModal({
       setTargetMode(periodOpen ? 'current' : 'new_month');
       setReplaceExisting(true);
     }
-  }, [open, periodOpen, suggestEmptyMonth.y, suggestEmptyMonth.m]);
+  // Initialize once; navigation and database changes must not reset an in-progress import.
+  }, [open]);
 
   const resolvedTarget = useMemo(() => {
     if (!inspection) {
@@ -158,6 +175,21 @@ export function ExcelImportModal({
     };
   }, [inspection, targetMode, period, activePeriods, db.pays, targetYear, targetMonth, year]);
 
+  const newlyAddedPays = db.pays.filter(p => !p.eliminado && p.periodo === resolvedTarget.targetPid && !baselinePayIds.current.has(p.id));
+  const liveScanResult = useMemo(() => {
+    if (!scanResult) return null;
+    const replacing = replaceExisting && inspection?.kind !== 'attendance';
+    const previews = scanResult.roster.filter(r=>r.id.startsWith('__preview_'));
+    const represented = (id:string) => {
+      const p=db.pays.find(x=>x.id===id); const person=p&&db.people.find(x=>x.id===p.persona);
+      if(!p||!person)return false;
+      const norm=(v:string)=>v.trim().toLowerCase();
+      const regime=(v:string)=>/planilla/i.test(v)?'planilla':/rh|honorario/i.test(v)?'rh':norm(v);
+      return previews.some(r=>((person.dni&&r.dni===person.dni)||(!person.dni&&norm(r.fullName)===norm(`${person.apellidos} ${person.nombres}`)))&&norm(r.empresa)===norm(p.empresa)&&regime(r.regimen)===regime(p.regimen));
+    };
+    return {...scanResult,roster:refreshWorkerRoster(db,resolvedTarget.targetPid,scanResult.roster,id=>!replacing||!baselinePayIds.current.has(id)||!represented(id))};
+  }, [scanResult, db.pays, db.people, resolvedTarget.targetPid, replaceExisting, inspection?.kind]);
+
   const runScheduleScan = useCallback(
     async (
       buf: ArrayBuffer,
@@ -179,6 +211,8 @@ export function ExcelImportModal({
         stage: 'Analizando hojas del archivo Excel...',
       });
       try {
+        const engine=db.settings.ocrEngine || 'local';
+        const sendExternal=engine !== 'local' && !!window.electronWindow?.ocrAttendance && window.confirm(`¿Autoriza enviar las imágenes de asistencia de este Excel a ${engine==='gemini'?'Google Gemini':'OpenAI'}? Pueden contener datos personales. Si cancela, se usará OCR local.`);
         const res = await scanWorkbookSchedulesAsync(
           db,
           buf,
@@ -191,6 +225,10 @@ export function ExcelImportModal({
             refrigerioMin: opts.calc.refrigerioMin,
             defaultExpected: opts.calc.defaultExpected,
             autoApproveComplete: opts.calc.autoApproveComplete,
+            ocrImageFn: sendExternal ? async (params)=> {
+              const response=await window.electronWindow!.ocrAttendance!({dataUrl:params.dataUrl,monthLabel:params.monthLabel,year:params.year,provider:engine,authorized:true});
+              return response as SheetOcrImageResult;
+            } : defaultBrowserOcrImageFn,
           },
           (prog) => {
             if (seq === scanSeqRef.current) {
@@ -400,6 +438,12 @@ export function ExcelImportModal({
           addAudit(d, 'Crear periodo', `${chosenMonth} ${chosenYear} (#${targetPid})`);
         }
 
+        const preserving = existingCountInTarget > 0 && replaceExisting && inspection.kind !== 'attendance'
+          ? d.pays.filter(p => p.periodo === targetPid && !p.eliminado && (!baselinePayIds.current.has(p.id) || groups.some(g=>!g.ignored&&g.assignedPayId===p.id))) : [];
+        const preserveIds = new Set(preserving.map(p => p.id));
+        if (d.attendance.some(a => preserveIds.has(a.pago)) || d.adjustments.some(a => preserveIds.has(a.pago)) || d.justifications.some(a => preserveIds.has(a.pago)) || d.calculations.some(a => preserveIds.has(a.pago)) || d.documents.some(a => a.pago && preserveIds.has(a.pago)) || d.relations.some(a => preserveIds.has(a.origen) || preserveIds.has(a.destino))) {
+          throw new Error('Hay registros nuevos vinculados a trabajadores añadidos durante esta importación. Para no perderlos, importa solo asistencia o selecciona otro periodo.');
+        }
         if (inspection.kind !== 'attendance') {
           summary = importWorkbook(d, buffer, targetPid, {
             replaceExisting: existingCountInTarget > 0 && replaceExisting,
@@ -410,8 +454,15 @@ export function ExcelImportModal({
           });
         }
 
-        if (hasSchedulePreview && scanResult) {
-          const attRes = commitScannedSchedules(d, targetPid, groups, scanResult.roster);
+        for (const p of preserving) {
+          if (d.pays.some(x => !x.eliminado && x.periodo === targetPid && x.persona === p.persona && x.empresa.toLowerCase() === p.empresa.toLowerCase() && (x.regimen.toLowerCase() === p.regimen.toLowerCase() || (/rh|honorario/i.test(x.regimen) && /rh|honorario/i.test(p.regimen))))) {
+            throw new Error('El Excel también contiene un trabajador añadido durante esta importación. Para evitar duplicar o reemplazar su vínculo manual, revisa el archivo o utiliza otro periodo.');
+          }
+          d.pays.push(p);
+        }
+        if (preserving.length) summary += ` · ${preserving.length} vínculo(s) nuevo(s) conservado(s)`;
+        if (hasSchedulePreview && liveScanResult) {
+          const attRes = commitScannedSchedules(d, targetPid, groups, liveScanResult.roster);
           const attSummary = `${attRes.saved} día(s) calculados (${attRes.confirmedDays} confirmados, ${attRes.pendingDays} por revisar${
             attRes.absentDays > 0 ? `, ${attRes.absentDays} inasistencia(s)` : ''
           })${attRes.skippedUnassignedGroups > 0 ? ` · ${attRes.skippedUnassignedGroups} sin asignar` : ''}`;
@@ -452,6 +503,9 @@ export function ExcelImportModal({
   return (
     <Modal
       open={open}
+      hidden={hidden}
+      onSuspend={onSuspend}
+      dismissOnBackdrop={false}
       onClose={onClose}
       title={step === 2 ? 'Revisar horarios y asignaciones del Excel' : 'Importar Excel'}
       subtitle={
@@ -498,11 +552,17 @@ export function ExcelImportModal({
         )
       }
     >
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-2 text-[12px] text-[var(--muted)]">
+        <span>La importación se conserva al cambiar de pantalla. Destino: {resolvedTarget.label || (period ? `${period.mes} ${period.anio}` : 'por seleccionar')}.</span>
+        <Button size="sm" onClick={onSuspend}>Ir a otra pantalla</Button>
+        {newlyAddedPays.length > 0 && <span className="w-full">{newlyAddedPays.length} vínculo(s) nuevo(s) disponible(s); se conservarán si no hay conflicto.</span>}
+      </div>
       {step === 2 ? (
         <SchedulePreviewStep
           scanning={scanning}
           scanProgress={scanProgress}
-          scanResult={scanResult}
+          scanResult={liveScanResult}
+          targetPeriodId={resolvedTarget.targetPid}
           groups={groups}
           onChangeGroups={setGroups}
           calcSettings={calcSettings}

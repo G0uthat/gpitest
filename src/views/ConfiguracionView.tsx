@@ -10,7 +10,9 @@ import {
   purgeItem,
 } from '../services';
 import { hashPassword, verifyPassword } from '../security';
-import { createSeedDatabase } from '../seed';
+import { validateDatabase } from '../databaseValidation';
+import { AISettings } from '../components/AISettings';
+import { UpdateSettings } from '../components/UpdateSettings';
 import { Button, Modal, PageHelpButton } from '../components/UI';
 
 export function ConfiguracionView() {
@@ -218,21 +220,21 @@ export function ConfiguracionView() {
     a.download = `respaldo_gpi_ercon_${new Date().toISOString().slice(0, 10)}.json`;
     a.click();
     URL.revokeObjectURL(url);
-    toast('Respaldo JSON guardado');
+    toast('Descarga de JSON solicitada (sin cifrar; no incluye la bóveda)', 'warning');
   };
 
   const handleRestoreFile = async (file: File) => {
     try {
       const text = await file.text();
-      const parsed = JSON.parse(text) as AppDatabase;
+      const parsed = validateDatabase(JSON.parse(text));
       if (!parsed || !Array.isArray(parsed.periods) || !Array.isArray(parsed.pays)) {
         throw new Error('Archivo de respaldo inválido');
       }
       confirm({
         title: 'Restaurar respaldo',
-        message: '¿Reemplazar los datos actuales con este respaldo?',
+        message: `¿Reemplazar los datos actuales con este respaldo? Contiene ${parsed.people.length} trabajadores, ${parsed.periods.length} periodos, ${parsed.pays.length} vínculos y ${parsed.documents.length} documentos administrativos. Los archivos externos de la bóveda no están incluidos en JSON.`,
         onConfirm: () => {
-          replaceDb(parsed);
+          replaceDb({...parsed,settings:{...parsed.settings,passwordHash:db.settings.passwordHash,passwordPromptCompleted:true}});
           toast('Respaldo restaurado correctamente');
         },
       });
@@ -265,7 +267,7 @@ export function ConfiguracionView() {
       title: 'Restaurar último respaldo automático',
       message: `¿Restaurar la copia guardada antes de reemplazar ${latestAutoBackup.label} (${when})?`,
       onConfirm: () => {
-        replaceDb(latestAutoBackup.db);
+        replaceDb({...latestAutoBackup.db,settings:{...latestAutoBackup.db.settings,passwordHash:db.settings.passwordHash,passwordPromptCompleted:true}});
         toast('Respaldo automático restaurado');
       },
     });
@@ -278,8 +280,8 @@ export function ConfiguracionView() {
         const valid = await verifyPassword(pwForm.oldPw, db.settings.passwordHash);
         if (!valid) throw new Error('Contraseña actual incorrecta');
       }
-      if (pwForm.newPw.length < 4) {
-        throw new Error('Usa al menos 4 caracteres para el bloqueo de sesión');
+      if (pwForm.newPw.length < 8) {
+        throw new Error('Usa al menos 8 caracteres para el bloqueo de sesión');
       }
       if (pwForm.newPw !== pwForm.confirmPw) {
         throw new Error('Las contraseñas no coinciden');
@@ -298,24 +300,6 @@ export function ConfiguracionView() {
     }
   };
 
-  const handleClearPassword = () => {
-    confirm({
-      title: 'Quitar contraseña',
-      message: '¿Desactivar la contraseña de acceso al sistema?',
-      danger: true,
-      onConfirm: () => {
-        mutate((d) => {
-          d.settings.passwordHash = '';
-          d.settings.passwordPromptCompleted = true;
-          addAudit(d, 'Contraseña eliminada', 'Acceso directo habilitado');
-        });
-        setUnlocked(true);
-        setPasswordModalOpen(false);
-        setPwForm({ oldPw: '', newPw: '', confirmPw: '' });
-        toast('Contraseña desactivada');
-      },
-    });
-  };
 
   return (
     <div data-tour="config-panel" className="space-y-5 pb-8 max-w-4xl">
@@ -360,6 +344,15 @@ export function ConfiguracionView() {
             </button>
           ))}
         </div>
+        <label className="block text-[13px]">Tema corporativo
+          <select value={db.settings.corporateTheme || 'unified'} onChange={e=>mutate(d=>{d.settings.corporateTheme=e.target.value as typeof d.settings.corporateTheme;})} className="block mt-1 bg-[var(--bg)] border border-[var(--border)] rounded p-2">
+            <option value="unified">Corporativo Unificado</option><option value="gpi">GPI Corporativo</option><option value="ercon">ERCON Industrial</option><option value="gps">GPS Predial</option>
+          </select>
+        </label>
+        <label className="flex items-center gap-2 text-[13px]"><input type="checkbox" checked={!!db.settings.reduceMotion} onChange={e=>mutate(d=>{d.settings.reduceMotion=e.target.checked;})}/> Reducir animaciones</label>
+        <label className="block text-[13px]">Bloqueo por inactividad
+          <select value={db.settings.idleMinutes ?? 15} onChange={e=>mutate(d=>{d.settings.idleMinutes=Number(e.target.value);})} className="block mt-1 bg-[var(--bg)] border border-[var(--border)] rounded p-2"><option value={5}>5 minutos</option><option value={15}>15 minutos</option><option value={30}>30 minutos</option><option value={0}>Desactivado</option></select>
+        </label>
         <label className="flex items-center gap-2 cursor-pointer text-[13px] pt-1">
           <input
             type="checkbox"
@@ -373,6 +366,9 @@ export function ConfiguracionView() {
           <span>Mostrar ayudas al pasar el cursor</span>
         </label>
       </div>
+
+      <AISettings />
+      <UpdateSettings />
 
       {/* Period & Backup Controls */}
       <div
@@ -466,21 +462,6 @@ export function ConfiguracionView() {
             desc: 'Registro cronológico de operaciones administrativas.',
             icon: RefreshCw,
             action: () => setAuditOpen(true),
-          },
-          {
-            label: 'Restablecer demo',
-            desc: 'Recarga los datos demostrativos iniciales de Noviembre 2026.',
-            icon: RefreshCw,
-            action: () =>
-              confirm({
-                title: 'Restablecer datos',
-                message: '¿Restaurar la base de demostración inicial? Se perderán los cambios locales.',
-                danger: true,
-                onConfirm: () => {
-                  replaceDb(createSeedDatabase());
-                  toast('Datos de demostración restaurados');
-                },
-              }),
           },
         ].map((item) => {
           const Icon = item.icon;
@@ -589,11 +570,7 @@ export function ConfiguracionView() {
           <>
             <div className="flex items-center gap-2">
               <Button onClick={() => setPasswordModalOpen(false)}>Cancelar</Button>
-              {db.settings.passwordHash && (
-                <Button kind="danger" onClick={handleClearPassword}>
-                  Quitar
-                </Button>
-              )}
+
             </div>
             <Button kind="primary" onClick={handleSavePassword}>
               Guardar

@@ -351,7 +351,7 @@ export function LiquidationWizardModal({
 
           {((preview.detalle_faltas && preview.detalle_faltas.length > 0) ||
             preview.ajustes.some(
-              (a) => a.tipo !== 'Feriado (pago doble)' && a.tipo !== 'Ingreso fijo' && a.tipo !== 'Horas extra'
+              (a) => a.tipo !== 'Feriado (sin descanso sustitutorio)' && a.tipo !== 'Ingreso fijo' && a.tipo !== 'Horas extra'
             )) && (
             <div className="bg-[var(--surface-subtle)] border border-[var(--border)] rounded-[6px] px-3 py-2 text-[12px] space-y-1">
               <div className="font-semibold text-[var(--text)]">
@@ -369,7 +369,7 @@ export function LiquidationWizardModal({
               {preview.ajustes
                 .filter(
                   (a) =>
-                    a.tipo !== 'Feriado (pago doble)' &&
+                    a.tipo !== 'Feriado (sin descanso sustitutorio)' &&
                     a.tipo !== 'Ingreso fijo' &&
                     a.tipo !== 'Horas extra'
                 )
@@ -384,11 +384,11 @@ export function LiquidationWizardModal({
             </div>
           )}
 
-          {preview.ajustes.some((a) => a.tipo === 'Feriado (pago doble)') && (
+          {preview.ajustes.some((a) => a.tipo === 'Feriado (sin descanso sustitutorio)') && (
             <div className="bg-[var(--surface-subtle)] border border-[var(--border)] rounded-[6px] px-3 py-2 text-[12px] space-y-1">
-              <div className="font-semibold text-[var(--text)]">Feriados laborados (pago doble)</div>
+              <div className="font-semibold text-[var(--text)]">Feriados laborados sin descanso sustitutorio</div>
               {preview.ajustes
-                .filter((a) => a.tipo === 'Feriado (pago doble)')
+                .filter((a) => a.tipo === 'Feriado (sin descanso sustitutorio)')
                 .map((a) => (
                   <div key={a.id} className="flex justify-between text-[var(--muted)]">
                     <span>{a.concepto}</span>

@@ -43,6 +43,7 @@ import {
 } from '../excel';
 import { Button, Modal, PageHelpButton, StatusBadge } from '../components/UI';
 import { CompanyLogo, KNOWN_COMPANIES } from '../components/CompanyLogo';
+import { MonthlyWorkerSelect } from '../components/WorkerLinkSelect';
 
 type QuickTab = 'all' | 'review' | 'ready' | 'paid' | 'missing';
 
@@ -923,6 +924,7 @@ export function SueldosView({
                 <Upload className="w-3.5 h-3.5" />
                 <span>Importar Excel</span>
               </Button>
+              {opened&&<MonthlyWorkerSelect value="" onValue={setSelectedPayId}><option value="">Vincular personal existente...</option></MonthlyWorkerSelect>}
               <Button kind="primary" disabled={!opened} onClick={() => setNewModalOpen(true)}>
                 <Plus className="w-3.5 h-3.5" />
                 <span>Nuevo vínculo</span>

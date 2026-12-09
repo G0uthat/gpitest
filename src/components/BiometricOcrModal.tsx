@@ -1,3 +1,4 @@
+import { MonthlyWorkerSelect } from './WorkerLinkSelect';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
@@ -1158,14 +1159,9 @@ export function BiometricOcrModal({
                   <label className="text-[12px] text-[var(--muted)] whitespace-nowrap">
                     Trabajador:
                   </label>
-                  <select
+                  <MonthlyWorkerSelect
                     value={activeItem.payId}
-                    onChange={(e) => {
-                      const val = e.target.value;
-                      setItems((prev) =>
-                        prev.map((it) => (it.id === activeItem.id ? { ...it, payId: val } : it))
-                      );
-                    }}
+                    onValue={(id) => setItems(prev=>prev.map(it=>it.id===activeItem.id?{...it,payId:id}:it))}
                     className={`flex-1 bg-[var(--bg)] border rounded-[6px] px-2.5 py-1.5 text-[12.5px] font-medium ${
                       !activeItem.payId ? 'border-[var(--warning)]' : 'border-[var(--border)]'
                     }`}
@@ -1176,7 +1172,7 @@ export function BiometricOcrModal({
                         {person?.apellidos} {person?.nombres} · {pay.empresa} ({pay.regimen})
                       </option>
                     ))}
-                  </select>
+                  </MonthlyWorkerSelect>
                 </div>
                 <div className="flex items-center gap-1.5">
                   <Button size="sm" onClick={() => addDayRow('Marcado')}>

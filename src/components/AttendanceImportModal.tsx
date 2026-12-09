@@ -1,6 +1,7 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Upload } from 'lucide-react';
 import { useApp } from '../store';
+import { refreshWorkerRoster } from '../workerDirectory';
 import {
   commitScannedSchedules,
   scanWorkbookSchedulesAsync,
@@ -40,6 +41,8 @@ export function AttendanceImportModal({
   });
 
   const period = db.periods.find((p) => p.id === pid && !p.eliminado) || null;
+
+  const liveScanResult=useMemo(()=>scanResult?{...scanResult,roster:refreshWorkerRoster(db,period?.id??null,scanResult.roster)}:null,[scanResult,db,period?.id]);
 
   useEffect(() => {
     if (!open) {
@@ -131,7 +134,7 @@ export function AttendanceImportModal({
       let summaryMsg = '';
       let savedCount = 0;
       mutate((d) => {
-        const res = commitScannedSchedules(d, period.id, groups, scanResult.roster);
+        const res = commitScannedSchedules(d, period.id, groups, liveScanResult?.roster || []);
         savedCount = res.saved;
         if (res.saved === 0 && res.errors.length > 0) {
           throw new Error(res.errors[0]);
@@ -236,7 +239,8 @@ export function AttendanceImportModal({
           <SchedulePreviewStep
             scanning={scanning}
             scanProgress={scanProgress}
-            scanResult={scanResult}
+            scanResult={liveScanResult}
+            targetPeriodId={period?.id??null}
             groups={groups}
             onChangeGroups={setGroups}
             calcSettings={calcSettings}

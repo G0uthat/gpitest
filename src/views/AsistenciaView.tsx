@@ -1,3 +1,4 @@
+import { MonthlyWorkerSelect } from '../components/WorkerLinkSelect';
 import React, { useEffect, useMemo, useState } from 'react';
 import { Check, CheckCheck, Cloud, CloudOff, Copy, Download, FileScan, FileSpreadsheet, Plus, RefreshCw, Trash2, Upload } from 'lucide-react';
 import type { AttendanceRecord, AttendanceStatus } from '../types';
@@ -85,6 +86,7 @@ export function AsistenciaView({
   const [formOvernight, setFormOvernight] = useState(false);
   const [formApproved, setFormApproved] = useState(false);
   const [formNote, setFormNote] = useState('');
+  const [holidayRest,setHolidayRest]=useState<'unknown'|'yes'|'no'>('unknown');
 
   // Batch Approve Modal & Import Modal
   const [batchOpen, setBatchOpen] = useState(false);
@@ -199,6 +201,7 @@ export function AsistenciaView({
     setFormOvernight(Boolean(record?.nocturno));
     setFormApproved(Boolean(record?.aprobado));
     setFormNote(record?.nota || '');
+    setHolidayRest(record?.descansoSustitutorio === undefined ? 'unknown' : record.descansoSustitutorio ? 'yes' : 'no');
     setFormOpen(true);
   };
 
@@ -269,6 +272,7 @@ export function AsistenciaView({
           overnight: formOvernight,
           manual: manualVal,
           note: formNote,
+          descansoSustitutorio: holidayRest === 'unknown' ? undefined : holidayRest === 'yes',
           documentId: editingAtt?.documento ?? null,
           replace: Boolean(editingAtt),
         });
@@ -548,20 +552,21 @@ export function AsistenciaView({
           </button>
         </div>
 
-        {subTab === 'calendar' && links.length > 0 && (
+        {subTab === 'calendar' && period && (
           <div className="flex items-center gap-2 min-w-[260px] flex-1 max-w-md">
             <label className="text-[12px] text-[var(--muted)] whitespace-nowrap">Trabajador:</label>
-            <select
+            <MonthlyWorkerSelect
               value={activePayId}
-              onChange={(e) => setSelectedAttendancePayId(e.target.value)}
+              onValue={(id) => setSelectedAttendancePayId(id)}
               className="w-full bg-[var(--bg)] border border-[var(--border)] rounded-[6px] px-2.5 py-1 text-[13px] font-medium"
             >
-              {links.map(({ pay, person }) => (
+                <option value="">Seleccionar trabajador...</option>
+                {links.map(({ pay, person }) => (
                 <option key={pay.id} value={pay.id}>
                   {person?.apellidos} {person?.nombres} · {pay.empresa} ({pay.regimen})
                 </option>
               ))}
-            </select>
+            </MonthlyWorkerSelect>
           </div>
         )}
 
@@ -1100,6 +1105,9 @@ export function AsistenciaView({
               )}
           </div>
 
+          {formStatus==='Marcado' && db.settings.holidays?.some(h=>h.fecha===formDate && !/no laborable/i.test(h.tipo)) && <label className="block text-[13px]">Descanso sustitutorio por feriado trabajado
+            <select value={holidayRest} onChange={e=>setHolidayRest(e.target.value as typeof holidayRest)} className="block w-full mt-1 bg-[var(--bg)] border border-[var(--border)] rounded p-2"><option value="unknown">Pendiente de verificar</option><option value="yes">Sí, otorgado y documentado</option><option value="no">No, corresponde pago adicional</option></select>
+          </label>}
           {/* Live Calculation Preview */}
           <div className="bg-[var(--surface-subtle)] border border-[var(--border)] rounded-[6px] px-3 py-2 flex items-center justify-between text-[12.5px]">
             <span className="text-[var(--muted)]">Cálculo en vivo:</span>

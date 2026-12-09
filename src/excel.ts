@@ -2759,7 +2759,7 @@ export function buildRosterCandidatesForPreview(
   const seenKey = new Set<string>();
 
   const pushCandidate = (c: RosterCandidate) => {
-    const key = `${norm(c.empresa)}::${c.dni || normLoose(c.fullName)}`;
+    const key = `${norm(c.empresa)}::${norm(c.regimen)}::${c.dni || normLoose(c.fullName)}`;
     if (seenKey.has(key)) return;
     seenKey.add(key);
     list.push(c);
@@ -3052,7 +3052,7 @@ async function normalizeImageDataUrlForOcr(dataUrl: string, mimeType: string): P
   });
 }
 
-async function defaultBrowserOcrImageFn(params: {
+export async function defaultBrowserOcrImageFn(params: {
   dataUrl: string;
   mimeType: string;
   sheetName: string;
@@ -3060,44 +3060,6 @@ async function defaultBrowserOcrImageFn(params: {
   year: number;
 }): Promise<SheetOcrImageResult | null> {
   const normalizedUrl = await normalizeImageDataUrlForOcr(params.dataUrl, params.mimeType);
-
-  const isFileProtocol =
-    typeof window !== 'undefined' && window.location && window.location.protocol === 'file:';
-
-  if (typeof window !== 'undefined' && window.electronWindow?.ocrAttendance) {
-    try {
-      const ipcRes = await window.electronWindow.ocrAttendance({
-        dataUrl: normalizedUrl,
-        monthLabel: params.monthLabel,
-        year: params.year,
-      });
-      if (ipcRes && !('unavailable' in ipcRes && ipcRes.unavailable)) {
-        return ipcRes as unknown as SheetOcrImageResult;
-      }
-    } catch {
-      // Fall back to local OCR below
-    }
-  }
-
-  if (!isFileProtocol && typeof fetch !== 'undefined') {
-    try {
-      const res = await fetch('/api/ocr/attendance', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          dataUrl: normalizedUrl,
-          monthLabel: params.monthLabel,
-          year: params.year,
-        }),
-      });
-      if (res.ok) {
-        const payload = (await res.json()) as SheetOcrImageResult & { error?: string };
-        return payload;
-      }
-    } catch {
-      // Network/offline/"Failed to fetch": seamlessly use local on-device OCR
-    }
-  }
 
   // Offline / Electron desktop / fallback local OCR via Tesseract.js (never fails with Failed to fetch)
   if (typeof document !== 'undefined') {
@@ -3735,44 +3697,15 @@ export function resolveCandidateToRealPayId(
   if (db.pays.some((p) => p.id === assignedId && p.periodo === pid && !p.eliminado)) {
     return assignedId;
   }
+  if (!assignedId.startsWith('__preview_')) return null;
   const cand = roster.find((r) => r.id === assignedId);
   if (!cand) return null;
 
-  const periodPays = db.pays.filter((p) => p.periodo === pid && !p.eliminado);
-  if (cand.vinculo) {
-    const byVinculo = periodPays.find((p) => p.vinculo && norm(p.vinculo) === norm(cand.vinculo));
-    if (byVinculo) return byVinculo.id;
-  }
-  if (cand.dni) {
-    const cleanDni = normalizeDni8(cand.dni).dni;
-    const byDniAndEmp = periodPays.find((p) => {
-      const per = db.people.find((x) => x.id === p.persona);
-      return (
-        per &&
-        normalizeDni8(per.dni).dni === cleanDni &&
-        (!cand.empresa || norm(p.empresa) === norm(cand.empresa))
-      );
-    });
-    if (byDniAndEmp) return byDniAndEmp.id;
-    const byDni = periodPays.find((p) => {
-      const per = db.people.find((x) => x.id === p.persona);
-      return per && normalizeDni8(per.dni).dni === cleanDni;
-    });
-    if (byDni) return byDni.id;
-  }
-  const targetFull = normLoose(cand.fullName);
-  const byNameAndEmp = periodPays.find((p) => {
-    const per = db.people.find((x) => x.id === p.persona);
-    if (!per) return false;
-    const pFull = normLoose(`${per.apellidos} ${per.nombres}`);
-    return pFull === targetFull && (!cand.empresa || norm(p.empresa) === norm(cand.empresa));
-  });
-  if (byNameAndEmp) return byNameAndEmp.id;
-  const byName = periodPays.find((p) => {
-    const per = db.people.find((x) => x.id === p.persona);
-    return per && normLoose(`${per.apellidos} ${per.nombres}`) === targetFull;
-  });
-  return byName ? byName.id : null;
+  const regime=(v:string)=>/planilla/i.test(v)?'planilla':/rh|honorario/i.test(v)?'rh':norm(v);
+  const periodPays = db.pays.filter(p => p.periodo === pid && !p.eliminado && (!cand.empresa || norm(p.empresa)===norm(cand.empresa)) && (!cand.regimen || regime(p.regimen)===regime(cand.regimen)));
+  if(cand.vinculo){const matches=periodPays.filter(p=>p.vinculo&&norm(p.vinculo)===norm(cand.vinculo));if(matches.length===1)return matches[0].id;}
+  const matches=periodPays.filter(p=>{const per=db.people.find(x=>x.id===p.persona);return per&&(cand.dni?normalizeDni8(per.dni).dni===normalizeDni8(cand.dni).dni:normLoose(`${per.apellidos} ${per.nombres}`)===normLoose(cand.fullName));});
+  return matches.length===1?matches[0].id:null;
 }
 
 export function commitScannedSchedules(
@@ -3798,6 +3731,7 @@ export function commitScannedSchedules(
     if (grp.ignored) continue;
     const realPayId = resolveCandidateToRealPayId(db, pid, grp.assignedPayId, roster);
     if (!realPayId) {
+      if (grp.assignedPayId) throw new Error(`No se pudo resolver el vínculo de ${grp.rawLabel}. Selecciónalo nuevamente antes de guardar.`);
       skippedUnassignedGroups++;
       continue;
     }
@@ -4052,14 +3986,15 @@ export function exportTableXlsx(filename: string, headers: string[], rows: (stri
     ),
   ];
   const ws = XLSX.utils.aoa_to_sheet(data);
-  XLSX.utils.book_append_sheet(wb, ws, 'Datos');
+  XLSX.utils.book_append_sheet(wb, ws, filename.startsWith('Plantilla_Asistencia_IA') ? 'Asistencia' : 'Datos');
   XLSX.writeFile(wb, filename.endsWith('.xlsx') ? filename : `${filename}.xlsx`);
 }
 
 export function exportTableCsv(filename: string, headers: string[], rows: (string | number)[][]) {
   const escape = (v: unknown) => {
-    const s = String(v ?? '');
-    return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+    const raw = String(v ?? '');
+    const s = typeof v === 'string' && /^[\s\uFEFF]*[=+@-]/.test(raw) && !/^[+-]?\d+(?:[.,]\d+)?$/.test(raw.trim()) ? "'" + raw : raw;
+    return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
   };
   const csv = [headers.map(escape).join(','), ...rows.map((r) => r.map(escape).join(','))].join('\n');
   const blob = new Blob(['\uFEFF' + csv], { type: 'text/csv;charset=utf-8;' });

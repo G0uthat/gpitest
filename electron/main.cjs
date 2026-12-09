@@ -1,10 +1,22 @@
-const { app, BrowserWindow, ipcMain } = require('electron');
+const { app, BrowserWindow, ipcMain, safeStorage } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const crypto = require('crypto');
 const { execFile } = require('child_process');
 
 let mainWindow = null;
+let administrativeStore;
+function getAdministrativeStore() { return administrativeStore ||= require('./database/desktop.cjs').openDesktopStore(app,safeStorage); }
+
+function trustedSender(event) {
+  if (!mainWindow || event.sender !== mainWindow.webContents || event.senderFrame !== mainWindow.webContents.mainFrame) return false;
+  const url=event.senderFrame.url;
+  if (app.isPackaged || !process.env.ELECTRON_START_URL) return url.startsWith('file:') && require('url').fileURLToPath(url) === path.join(__dirname,'..','dist','index.html');
+  try {return new URL(url).origin === new URL(process.env.ELECTRON_START_URL).origin;} catch {return false;}
+}
+const handle = (channel, fn) => ipcMain.handle(channel,(event,...args)=>{ if(!trustedSender(event)) throw new Error('Origen IPC no autorizado'); return fn(event,...args); });
+const listen = (channel, fn) => ipcMain.on(channel,(event,...args)=>{if(trustedSender(event)) fn(event,...args);});
+
 
 function getVaultBaseDir() {
   return path.join(app.getPath('userData'), '.vault_gpi_ercon');
@@ -27,8 +39,9 @@ function ensureVaultStructure() {
   hideFolderOnWindows(docsDir);
   const keyPath = path.join(vaultDir, '.vault.key');
   if (!fs.existsSync(keyPath)) {
+    if(fs.readdirSync(docsDir).length || fs.existsSync(path.join(vaultDir,'worker_security_audit.json'))) throw new Error('Falta la clave de una bóveda existente. No se creará otra.');
     const key = crypto.randomBytes(32);
-    fs.writeFileSync(keyPath, key, { mode: 0o600 });
+    fs.writeFileSync(keyPath, key, { mode: 0o600, flag:'wx' });
     hideFolderOnWindows(keyPath);
   }
   return { vaultDir, docsDir, keyPath };
@@ -95,16 +108,18 @@ function createWindow() {
     minHeight: 640,
     frame: false,
     autoHideMenuBar: true,
-    backgroundColor: '#f6f7f9',
+    backgroundColor: '#14161b',
     show: false,
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
       contextIsolation: true,
       nodeIntegration: false,
-      sandbox: false,
+      sandbox: true,
     },
   });
 
+  mainWindow.webContents.setWindowOpenHandler(() => ({action:'deny'}));
+  mainWindow.webContents.on('will-navigate', event => event.preventDefault());
   mainWindow.once('ready-to-show', () => {
     if (mainWindow) mainWindow.show();
   });
@@ -122,20 +137,20 @@ function createWindow() {
   });
 
   const devUrl = process.env.ELECTRON_START_URL;
-  if (devUrl) {
+  if (devUrl && !app.isPackaged) {
     mainWindow.loadURL(devUrl);
   } else {
     mainWindow.loadFile(path.join(__dirname, '..', 'dist', 'index.html'));
   }
 }
 
-ipcMain.on('window:minimize', () => {
+listen('window:minimize', () => {
   if (mainWindow && !mainWindow.isDestroyed()) {
     mainWindow.minimize();
   }
 });
 
-ipcMain.on('window:maximizeToggle', () => {
+listen('window:maximizeToggle', () => {
   if (!mainWindow || mainWindow.isDestroyed()) return;
   if (mainWindow.isMaximized()) {
     mainWindow.unmaximize();
@@ -144,17 +159,17 @@ ipcMain.on('window:maximizeToggle', () => {
   }
 });
 
-ipcMain.on('window:close', () => {
+listen('window:close', () => {
   if (mainWindow && !mainWindow.isDestroyed()) {
     mainWindow.close();
   }
 });
 
-ipcMain.handle('window:isMaximized', () => {
+handle('window:isMaximized', () => {
   return mainWindow && !mainWindow.isDestroyed() ? mainWindow.isMaximized() : false;
 });
 
-ipcMain.handle('vault:saveFile', async (_event, payload) => {
+handle('vault:saveFile', async (_event, payload) => {
   const { docId, base64Data } = payload || {};
   const target = resolveVaultDocPath(docId);
   const plainBuf = Buffer.from(String(base64Data || ''), 'base64');
@@ -175,7 +190,7 @@ ipcMain.handle('vault:saveFile', async (_event, payload) => {
   return { ok: true, sha256, almacen: 'pc_hidden' };
 });
 
-ipcMain.handle('vault:readFile', async (_event, docId) => {
+handle('vault:readFile', async (_event, docId) => {
   const target = resolveVaultDocPath(docId);
   if (!fs.existsSync(target)) {
     throw new Error('Documento no encontrado en la bóveda oculta del equipo');
@@ -190,7 +205,7 @@ ipcMain.handle('vault:readFile', async (_event, docId) => {
   };
 });
 
-ipcMain.handle('vault:deleteFile', async (_event, docId) => {
+handle('vault:deleteFile', async (_event, docId) => {
   const target = resolveVaultDocPath(docId);
   if (fs.existsSync(target)) {
     try {
@@ -201,7 +216,7 @@ ipcMain.handle('vault:deleteFile', async (_event, docId) => {
   return { ok: true };
 });
 
-ipcMain.handle('vault:readLogs', async () => {
+handle('vault:readLogs', async () => {
   const logPath = getVaultLogPath();
   if (!fs.existsSync(logPath)) return [];
   try {
@@ -215,7 +230,7 @@ ipcMain.handle('vault:readLogs', async () => {
   }
 });
 
-ipcMain.handle('vault:appendLog', async (_event, entry) => {
+handle('vault:appendLog', async (_event, entry) => {
   const logPath = getVaultLogPath();
   let list = [];
   if (fs.existsSync(logPath)) {
@@ -253,7 +268,7 @@ function getVaultTxtLedgerPath() {
   return target;
 }
 
-ipcMain.handle('vault:readTxtLedger', async () => {
+handle('vault:readTxtLedger', async () => {
   const txtPath = getVaultTxtLedgerPath();
   if (!fs.existsSync(txtPath)) return '';
   try {
@@ -266,7 +281,7 @@ ipcMain.handle('vault:readTxtLedger', async () => {
   }
 });
 
-ipcMain.handle('vault:appendTxtEntry', async (_event, line) => {
+handle('vault:appendTxtEntry', async (_event, line) => {
   const txtPath = getVaultTxtLedgerPath();
   let current = '';
   if (fs.existsSync(txtPath)) {
@@ -297,12 +312,19 @@ ipcMain.handle('vault:appendTxtEntry', async (_event, line) => {
   return { ok: true };
 });
 
-ipcMain.handle('ocr:attendance', async () => {
-  // Desktop build uses on-device local OCR cleanly when no HTTP server is running
-  return { unavailable: true };
-});
+handle('updates:check', () => require('./updater/check.cjs').check(app.getVersion()));
+handle('database:read', () => getAdministrativeStore().read());
+handle('database:migrate', (_event,raw) => { getAdministrativeStore().migrate(raw); return true; });
+handle('database:save', (_event,raw) => { getAdministrativeStore().save(raw); return true; });
 
-ipcMain.handle('holidays:fetch', async (_event, yearsInput) => {
+let vision;
+const getVision=()=>vision ||= require('./ai/vision.cjs').createVision(app,safeStorage);
+handle('ai:config', (_event,provider)=>getVision().config(provider));
+handle('ai:save', (_event,payload)=>getVision().save(payload));
+handle('ai:remove', (_event,provider)=>getVision().remove(provider));
+handle('ocr:attendance', (_event,payload)=>getVision().recognize(payload));
+
+handle('holidays:fetch', async (_event, yearsInput) => {
   const MONTHS = {
     enero: 1, febrero: 2, marzo: 3, abril: 4, mayo: 5, junio: 6,
     julio: 7, agosto: 8, septiembre: 9, setiembre: 9, octubre: 10, noviembre: 11, diciembre: 12,
@@ -340,7 +362,8 @@ ipcMain.handle('holidays:fetch', async (_event, yearsInput) => {
   };
 
   const nowY = new Date().getFullYear();
-  const years = Array.isArray(yearsInput) && yearsInput.length ? yearsInput : [nowY, nowY + 1];
+  const cleanYears = Array.isArray(yearsInput) ? [...new Set(yearsInput.filter(y=>Number.isInteger(y)&&y>=2017&&y<=9999))].slice(0,20) : [];
+  const years = cleanYears.length ? cleanYears : [nowY, nowY + 1];
   const map = new Map();
   let liveGob = false;
 
@@ -412,7 +435,8 @@ ipcMain.handle('holidays:fetch', async (_event, yearsInput) => {
   };
 });
 
-app.whenReady().then(() => {
+if (!app.requestSingleInstanceLock()) app.quit();
+else app.whenReady().then(() => {
   ensureVaultStructure();
   createWindow();
 

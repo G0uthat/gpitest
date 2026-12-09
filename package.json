@@ -1,6 +1,6 @@
 {
   "name": "gpi-ercon-gestion-administrativa",
-  "version": "5.4.0",
+  "version": "5.5.0-beta.2",
   "private": true,
   "type": "module",
   "main": "electron/main.cjs",
@@ -10,7 +10,8 @@
     "build": "tsc && vite build",
     "build:pc": "npm run build && npx electron-builder --win --x64 --config electron-builder.json",
     "lint": "tsc --noEmit",
-    "preview": "vite preview --host 0.0.0.0 --port 3000"
+    "preview": "vite preview --host 127.0.0.1 --port 3000",
+    "test": "node --test tests/*.test.cjs"
   },
   "dependencies": {
     "@google/genai": "^3.7.0",

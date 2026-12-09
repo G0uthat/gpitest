@@ -1,3 +1,4 @@
+import { MonthlyWorkerSelect } from '../components/WorkerLinkSelect';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { FileScan, FolderOpen, Link2, Loader2, Plus, Trash2, ZoomIn, ZoomOut } from 'lucide-react';
 import { MONTHS, type DocumentRecord, type OcrRow } from '../types';
@@ -537,17 +538,18 @@ export function DocumentosView({
           <label className="block text-[12px] text-[var(--muted)]">
             Elige la relación laboral correcta (una persona puede tener Planilla y RH).
           </label>
-          <select
+          <MonthlyWorkerSelect
             value={assocPayId}
-            onChange={(e) => setAssocPayId(e.target.value)}
+            onValue={(id) => setAssocPayId(id)}
             className="w-full bg-[var(--bg)] border border-[var(--border)] rounded-[6px] px-2.5 py-1.5"
           >
-            {links.map(({ pay, person }) => (
+                <option value="">Seleccionar trabajador...</option>
+                {links.map(({ pay, person }) => (
               <option key={pay.id} value={pay.id}>
                 {person?.apellidos} {person?.nombres} · {pay.empresa} · {pay.regimen}
               </option>
             ))}
-          </select>
+          </MonthlyWorkerSelect>
         </div>
       </Modal>
 
@@ -654,9 +656,9 @@ export function DocumentosView({
                 <label className="text-[12px] text-[var(--muted)] whitespace-nowrap">
                   Trabajador:
                 </label>
-                <select
+                <MonthlyWorkerSelect
                   value={reviewPayId}
-                  onChange={(e) => setReviewPayId(e.target.value)}
+                  onValue={(id) => setReviewPayId(id)}
                   className="flex-1 min-w-[200px] bg-[var(--bg)] border border-[var(--border)] rounded-[6px] px-2.5 py-1 text-[12.5px]"
                 >
                   <option value="">Sin asociar (solo guardar revisión)</option>
@@ -665,7 +667,7 @@ export function DocumentosView({
                       {person?.apellidos} {person?.nombres} · {pay.empresa} ({pay.regimen})
                     </option>
                   ))}
-                </select>
+                </MonthlyWorkerSelect>
               </div>
 
               <div className="text-[12px] text-[var(--muted)] flex items-center justify-between gap-2">

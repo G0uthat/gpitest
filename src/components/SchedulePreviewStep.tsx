@@ -23,6 +23,9 @@ import {
 } from '../excel';
 import { durationLabel, extractTimeMarks } from '../motor';
 import { Button, StatusBadge } from './UI';
+import { useApp } from '../store';
+import { searchUnlinkedWorkers } from '../workerDirectory';
+import { LinkWorkerInline } from './WorkerLinkSelect';
 
 export interface ScheduleCalcSettings {
   refrigerioMin: number;
@@ -52,13 +55,20 @@ function WorkerSearchPicker({
   group,
   roster,
   onSelect,
+  targetPeriodId,
 }: {
   group: DetectedScheduleGroup;
   roster: RosterCandidate[];
   onSelect: (payId: string) => void;
+  targetPeriodId: number | null;
 }) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
+  const {db}=useApp();
+  const [linkPerson,setLinkPerson]=useState('');
+  const unlinked=searchUnlinkedWorkers(db,targetPeriodId,'Todas',query);
+  const pendingPerson=db.people.find(p=>p.id===linkPerson);
+  const targetOpen=db.periods.some(p=>p.id===targetPeriodId&&!p.eliminado&&!p.cerrado);
 
   const selected = useMemo(
     () => roster.find((r) => r.id === group.assignedPayId) || null,
@@ -84,6 +94,7 @@ function WorkerSearchPicker({
         onClick={() => {
           setOpen((v) => !v);
           setQuery('');
+          setLinkPerson('');
         }}
         className={`w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-[6px] border text-left text-[12.5px] transition-colors cursor-pointer ${
           selected
@@ -131,7 +142,7 @@ function WorkerSearchPicker({
             >
               Sin asignar (dejar pendiente)
             </button>
-            {filteredRoster.length === 0 ? (
+            {filteredRoster.length === 0 && unlinked.length === 0 ? (
               <div className="px-2.5 py-3 text-center text-[var(--muted)]">
                 Sin coincidencias para "{query}"
               </div>
@@ -161,7 +172,11 @@ function WorkerSearchPicker({
                 );
               })
             )}
+            {unlinked.length>0&&<div className="p-2 text-[var(--muted)]">Personal sin vínculo en el mes</div>}
+            {unlinked.map(p=><button type="button" key={p.id} className="w-full text-left px-2.5 py-2 hover:bg-[var(--hover)] disabled:opacity-50" disabled={!targetOpen} onClick={()=>setLinkPerson(p.id)}>{p.apellidos} {p.nombres} · Sin vínculo</button>)}
+            {!targetOpen&&unlinked.length>0&&<p className="p-2">Elige un mes abierto ya creado para vincular personal.</p>}
           </div>
+          {pendingPerson&&<LinkWorkerInline key={`${pendingPerson.id}:${targetPeriodId}`} person={pendingPerson} periodId={targetPeriodId} company="Todas" onCancel={()=>setLinkPerson('')} onLinked={id=>{onSelect(id);setLinkPerson('');setOpen(false);}}/>}
         </div>
       )}
     </div>
@@ -209,6 +224,7 @@ export function SchedulePreviewStep({
   onChangeGroups,
   calcSettings,
   onChangeCalcSettings,
+  targetPeriodId,
 }: {
   scanning: boolean;
   scanProgress: ScheduleScanProgress | null;
@@ -217,6 +233,7 @@ export function SchedulePreviewStep({
   onChangeGroups: (next: DetectedScheduleGroup[]) => void;
   calcSettings: ScheduleCalcSettings;
   onChangeCalcSettings: (next: ScheduleCalcSettings) => void;
+  targetPeriodId: number | null;
 }) {
   const [searchQuery, setSearchQuery] = useState('');
   const [filter, setFilter] = useState<GroupFilter>('all');
@@ -662,6 +679,7 @@ export function SchedulePreviewStep({
                       <WorkerSearchPicker
                         group={grp}
                         roster={roster}
+                        targetPeriodId={targetPeriodId}
                         onSelect={(payId) => handleAssignWorker(grp.groupKey, payId)}
                       />
                       {grp.previewImageUrl && (

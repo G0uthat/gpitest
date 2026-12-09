@@ -1,3 +1,4 @@
+import { MonthlyWorkerSelect } from '../components/WorkerLinkSelect';
 import React, { useMemo, useState } from 'react';
 import { Download, Plus, Trash2 } from 'lucide-react';
 import type { AdjustmentKind } from '../types';
@@ -67,13 +68,9 @@ export function AjustesView() {
       alertError('Ajustes', 'Selecciona un periodo abierto.');
       return;
     }
-    if (links.length === 0) {
-      alertError('Ajustes', 'No hay vínculos en este mes.');
-      return;
-    }
     const mIdx = MONTHS.indexOf(period.mes as (typeof MONTHS)[number]) + 1;
     setForm({
-      payId: links[0].pay.id,
+      payId: links[0]?.pay.id || '',
       fecha: `${period.anio}-${String(mIdx).padStart(2, '0')}-01`,
       tipo: preset?.kind || 'Descuento fijo',
       concepto: preset?.concept || '',
@@ -291,17 +288,18 @@ export function AjustesView() {
               <label className="block text-[12px] text-[var(--muted)] mb-1">
                 Trabajador / vínculo
               </label>
-              <select
+              <MonthlyWorkerSelect
                 value={form.payId}
-                onChange={(e) => setForm({ ...form, payId: e.target.value })}
+                onValue={(id) => setForm(old=>({...old,payId:id}))}
                 className="w-full bg-[var(--bg)] border border-[var(--border)] rounded-[6px] px-2.5 py-1.5"
               >
+                <option value="">Seleccionar trabajador...</option>
                 {links.map(({ pay, person }) => (
                   <option key={pay.id} value={pay.id}>
                     {person?.apellidos} {person?.nombres} · {pay.empresa} · {pay.regimen}
                   </option>
                 ))}
-              </select>
+              </MonthlyWorkerSelect>
             </div>
             <div>
               <label className="block text-[12px] text-[var(--muted)] mb-1">Fecha</label>

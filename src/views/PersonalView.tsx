@@ -34,6 +34,7 @@ import {
   deletePerson,
   getWritablePay,
   periodYm,
+  registerWorkerMonthLink,
   uid,
 } from '../services';
 import { dec, durationLabel, formatMoney, moneyStr } from '../motor';
@@ -159,6 +160,9 @@ export function PersonalView({
     db,
     mutate,
     pid,
+    company,
+    setSelectedAttendancePayId,
+    setSelectedPayId,
     toast,
     alertError,
     confirm,
@@ -186,6 +190,10 @@ export function PersonalView({
     observaciones: '',
   });
   const [editingPersonId, setEditingPersonId] = useState<string | null>(null);
+  const [newLinkEnabled, setNewLinkEnabled] = useState(false);
+  const [newLinkCompany, setNewLinkCompany] = useState('');
+  const [newLinkRegime, setNewLinkRegime] = useState<'' | 'Planilla' | 'RH'>('');
+  const [newLinkSalary, setNewLinkSalary] = useState('');
 
   // Planilla + RH quick setup forms
   const [planillaDraft, setPlanillaDraft] = useState({
@@ -502,13 +510,23 @@ export function PersonalView({
       const fullName = `${apellidos} ${nombres}`.trim();
       const isEdit = Boolean(editingPersonId);
       const targetId = editingPersonId || uid();
+      const createMonthlyLink = !isEdit && newLinkEnabled;
+      const linkPeriodId = pid;
+      const linkRegime = newLinkRegime;
+      const linkCompany = newLinkCompany;
+      const linkSalary = newLinkSalary;
+      if (createMonthlyLink && (!linkCompany || !linkRegime || !currentPeriod || currentPeriod.cerrado)) {
+        throw new Error('Selecciona empresa y régimen y verifica que el mes esté abierto.');
+      }
       const prevPerson = isEdit ? db.people.find((x) => x.id === targetId) : undefined;
       const prevProfile = isEdit ? db.profiles.find((f) => f.persona === targetId) : undefined;
 
       requestWorkerAuth(
         isEdit ? `Editar datos de ${fullName}` : `Crear ficha de ${fullName}`,
         async () => {
+          let createdPayId: string | null = null;
           mutate((d) => {
+            if (!isEdit && dni && d.people.some(p => p.dni === dni)) throw new Error('DNI ya registrado');
             if (isEdit) {
               const p = d.people.find((x) => x.id === targetId);
               if (p) {
@@ -535,6 +553,9 @@ export function PersonalView({
                 observaciones: personForm.observaciones,
               });
             }
+            if (createMonthlyLink && linkRegime) {
+              createdPayId = registerWorkerMonthLink(d, targetId, linkPeriodId, { empresa: linkCompany, regimen: linkRegime, sueldo: linkSalary }).id;
+            }
             addAudit(d, isEdit ? 'Actualizar ficha' : 'Nueva ficha', targetId);
           });
           const changes: string[] = [];
@@ -560,7 +581,15 @@ export function PersonalView({
           });
           setNewPersonOpen(false);
           setEditingPersonId(null);
-          toast('Ficha guardada');
+          if (!isEdit) {
+            setSearch('');
+            setSelectedId(targetId);
+            if (createdPayId) {
+              setSelectedAttendancePayId(createdPayId);
+              setSelectedPayId(createdPayId);
+            }
+          }
+          toast(createdPayId ? 'Ficha y vínculo del mes guardados' : 'Ficha guardada');
         }
       );
     } catch (err) {
@@ -882,14 +911,14 @@ export function PersonalView({
       if (
         !linkForm.empresa.trim() ||
         !linkForm.regimen.trim() ||
-        !linkForm.sueldo ||
-        dec(linkForm.sueldo) < 0
+        (editingLinkId && !linkForm.sueldo) ||
+        (linkForm.sueldo.trim() !== '' && dec(linkForm.sueldo) < 0)
       ) {
         throw new Error('Completa empresa, régimen y sueldo válido');
       }
       const fullName = `${activePerson.apellidos} ${activePerson.nombres}`.trim();
       const targetPersonId = activePerson.id;
-      const cleanSueldo = moneyStr(linkForm.sueldo);
+      const cleanSueldo = linkForm.sueldo.trim() ? moneyStr(linkForm.sueldo) : '';
 
       if (editingLinkId) {
         const targetLinkId = editingLinkId;
@@ -1411,6 +1440,10 @@ export function PersonalView({
                 nacimiento: '',
                 observaciones: '',
               });
+              setNewLinkEnabled(Boolean(currentPeriod && !currentPeriod.cerrado));
+              setNewLinkCompany(company === 'Todas' ? '' : company);
+              setNewLinkRegime('');
+              setNewLinkSalary('');
               setNewPersonOpen(true);
             }}
           >
@@ -2663,6 +2696,29 @@ export function PersonalView({
               />
             </div>
           ))}
+          {!editingPersonId && (
+            <div className="border-t border-[var(--border)] pt-3 space-y-2">
+              <label className="flex items-center gap-2 font-medium">
+                <input type="checkbox" checked={newLinkEnabled} disabled={!currentPeriod || Boolean(currentPeriod.cerrado)} onChange={e => setNewLinkEnabled(e.target.checked)} />
+                Incluir en el mes {currentPeriod ? `${currentPeriod.mes} ${currentPeriod.anio}` : '(sin periodo)'}
+              </label>
+              {(!currentPeriod || Boolean(currentPeriod.cerrado)) && <p className="text-[12px] text-[var(--muted)]">La ficha se guarda, pero para usarla en los módulos mensuales debes abrir un periodo y agregar su vínculo.</p>}
+              {newLinkEnabled && <>
+                <label className="block text-[12px] text-[var(--muted)]">Empresa *</label>
+                <select className="w-full bg-[var(--bg)] border border-[var(--border)] rounded-[6px] p-2" value={newLinkCompany} onChange={e => setNewLinkCompany(e.target.value)}>
+                  <option value="">Selecciona empresa</option>
+                  {[...new Set(['GPI', 'ERCON', 'GPS', ...(company !== 'Todas' ? [company] : [])])].map(c => <option key={c} value={c}>{c}</option>)}
+                </select>
+                <label className="block text-[12px] text-[var(--muted)]">Régimen *</label>
+                <select className="w-full bg-[var(--bg)] border border-[var(--border)] rounded-[6px] p-2" value={newLinkRegime} onChange={e => setNewLinkRegime(e.target.value as '' | 'Planilla' | 'RH')}>
+                  <option value="">Selecciona régimen</option><option value="Planilla">Planilla</option><option value="RH">Recibos por honorarios</option>
+                </select>
+                <label className="block text-[12px] text-[var(--muted)]">Sueldo (opcional)</label>
+                <input className="w-full bg-[var(--bg)] border border-[var(--border)] rounded-[6px] p-2" inputMode="decimal" value={newLinkSalary} onChange={e => setNewLinkSalary(e.target.value)} placeholder="Pendiente de definir" />
+                <p className="text-[12px] text-[var(--muted)]">Se añade a Sueldos, Asistencia, Documentos y demás selectores del mes. Si falta el sueldo, quedará pendiente; no se inventará un importe.</p>
+              </>}
+            </div>
+          )}
         </form>
       </Modal>
 

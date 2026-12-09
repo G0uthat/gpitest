@@ -36,7 +36,7 @@ export function addAudit(db: AppDatabase, accion: string, detalle: string): Audi
     detalle,
   };
   db.audit.unshift(entry);
-  if (db.audit.length > 1000) db.audit.length = 1000;
+  // Keep audit history; do not silently discard earlier entries.
   return entry;
 }
 
@@ -230,6 +230,22 @@ function upsertRegimePayLink(
   return 'created';
 }
 
+/** Add an explicitly selected monthly link, without inventing a salary. */
+export function registerWorkerMonthLink(db: AppDatabase, personId: string, periodId: number | null, input: { empresa: string; regimen: 'Planilla' | 'RH'; sueldo?: string }): PayLink {
+  const period = getActivePeriod(db, periodId);
+  if (!db.people.some(p => p.id === personId)) throw new Error('Trabajador no encontrado');
+  const empresa = input.empresa.trim();
+  if (!empresa || !['Planilla', 'RH'].includes(input.regimen)) throw new Error('Selecciona empresa y régimen');
+  if (db.pays.some(p => !p.eliminado && p.persona === personId && p.periodo === period.id && p.empresa.toLowerCase() === empresa.toLowerCase() && (input.regimen === 'Planilla' ? /planilla/i.test(p.regimen) : /\brh\b|honorario/i.test(p.regimen)))) throw new Error('Ya existe este vínculo en el mes');
+  const raw = (input.sueldo || '').trim();
+  if (raw && (!/^\d+(?:[.,]\d{1,2})?$/.test(raw) || !Number.isFinite(Number(raw.replace(',', '.'))))) throw new Error('Introduce un sueldo válido o déjalo vacío');
+  const id = uid();
+  const pay: PayLink = { id, periodo: period.id, persona: personId, empresa, regimen: input.regimen, cargo: '', proyecto: '', sueldo: raw ? moneyStr(raw) : '', descuento: '0', extra: '0', monto: '', estado: 'Pendiente', datos: '{}', regla: '', eliminado: 0, vinculo: id, condicion: '', estado_laboral: 'Activo', importe_validado: 0 };
+  db.pays.push(pay);
+  addAudit(db, 'Crear vínculo mensual desde ficha', id);
+  return pay;
+}
+
 export function syncRecurringRegimesToPeriod(db: AppDatabase, targetPid: number): number {
   const period = getActivePeriod(db, targetPid);
   const targetYm = periodYm(period);
@@ -312,6 +328,7 @@ export function saveAttendance(
     note?: string;
     documentId?: string | null;
     replace?: boolean;
+    descansoSustitutorio?: boolean;
   }
 ): string {
   const {
@@ -411,6 +428,7 @@ export function saveAttendance(
     aprobado: approved ? 1 : 0,
     nocturno: overnight ? 1 : 0,
     documento: documentId,
+    descansoSustitutorio: params.descansoSustitutorio ?? (existingIdx >= 0 ? db.attendance[existingIdx].descansoSustitutorio : undefined),
   };
 
   if (existingIdx >= 0) {
@@ -454,6 +472,7 @@ export function approveAttendanceBatch(db: AppDatabase, recordIds: string[]): vo
       manual: row.minutos,
       note: row.nota,
       documentId: row.documento,
+      descansoSustitutorio: row.descansoSustitutorio,
       replace: true,
     });
   }
@@ -564,6 +583,8 @@ export function previewLiquidation(
 
   let faltas = 0;
   let extras = 0;
+  let statutoryExtra = 0;
+  const processedDates = new Set<string>();
   let pending = 0;
   const used: string[] = [];
   const holidayMap = new Map((db.settings.holidays || []).map((h) => [h.fecha, h]));
@@ -584,9 +605,11 @@ export function previewLiquidation(
         pending++;
         continue;
       }
+      if (processedDates.has(a.fecha)) { pending++; continue; }
+      processedDates.add(a.fecha);
       const holiday = holidayMap.get(a.fecha);
       const delta = a.minutos - a.esperados;
-      if (!holiday) {
+      if (!holiday || r.regimen !== 'Planilla' || /no laborable/i.test(holiday.tipo)) {
         const missMin = Math.max(0, -delta);
         if (missMin > 0) {
           faltas += missMin / 60;
@@ -598,24 +621,28 @@ export function previewLiquidation(
             nota: a.nota || (a.estado === 'Inasistencia' ? 'Día faltado' : 'Jornada incompleta'),
           });
         }
-      } else if (a.estado === 'Marcado' && a.minutos > 0) {
-        // Regular salary includes 1x for the holiday; worked hours receive +1x (double pay)
+      } else if (a.estado === 'Marcado' && a.minutos > 0 && a.descansoSustitutorio === undefined) {
+        pending++; // Require explicit decision before settlement.
+      } else if (a.estado === 'Marcado' && a.minutos > 0 && a.descansoSustitutorio === false) {
+        // Monthly salary includes the paid holiday. Work without substituted rest adds work remuneration plus 100% surcharge.
         const holidayHours = Math.min(a.minutos, a.esperados) / 60;
         if (holidayHours > 0) {
-          const holidayBonusStr = moneyStr(holidayHours * hr);
+          const holidayBonusStr = moneyStr(holidayHours * hr * 2);
           const holidayBonus = dec(holidayBonusStr);
           if (holidayBonus > 0) {
             additional += holidayBonus;
             items.push({
               id: `feriado-${a.id}`,
-              tipo: 'Feriado (pago doble)',
+              tipo: 'Feriado (sin descanso sustitutorio)',
               concepto: `${holiday.nombre} (${a.fecha})`,
               importe: holidayBonusStr,
             });
           }
         }
       }
-      extras += Math.max(0, delta) / 60;
+      const dayExtras = Math.max(0, delta) / 60;
+      extras += dayExtras;
+      if (r.regimen === 'Planilla') statutoryExtra += te * (Math.min(2, dayExtras) * Math.max(1.25, factor) + Math.max(0, dayExtras - 2) * Math.max(1.35, factor));
       used.push(a.id);
     }
   }
@@ -650,13 +677,17 @@ export function previewLiquidation(
     dias: days,
     jornada: hours,
     faltas,
-    extras,
+    extras: r.regimen === 'Planilla' ? 0 : extras,
     tarifa: rule.tarifa,
     factor,
     otros: other,
     trabajados: rule.trabajados,
-    adicionales: additional,
+    adicionales: additional + (r.regimen === 'Planilla' ? statutoryExtra : 0),
   });
+  if (r.regimen === 'Planilla') {
+    result.extra = moneyStr(statutoryExtra);
+    result.adicionales = moneyStr(additional);
+  }
 
   return {
     regla: rule,
@@ -669,7 +700,7 @@ export function previewLiquidation(
     ajustes: items,
     detalle_faltas: detalleFaltas,
     aviso:
-      'No se imputan días sin registro. Los feriados oficiales laborados aplican pago doble automáticamente.',
+      'Los días sin registro requieren revisión manual. Los feriados nacionales trabajados requieren indicar si hubo descanso sustitutorio antes de confirmar.',
   };
 }
 
@@ -818,10 +849,11 @@ export function applyLiquidation(
     throw new Error('Hay asistencia pendiente de revisión');
   }
   const v = detail.resultado;
+  if (dec(v.pago) < 0) throw new Error('El pago resulta negativo; revisa descuentos y ajustes antes de confirmar.');
   const extrasTotal =
     dec(v.extra) +
     detail.ajustes
-      .filter((a) => a.tipo === 'Horas extra' || a.tipo === 'Feriado (pago doble)')
+      .filter((a) => a.tipo === 'Horas extra' || a.tipo === 'Feriado (sin descanso sustitutorio)')
       .reduce((acc, a) => acc + dec(a.importe), 0);
 
   db.relations = db.relations.filter((rel) => rel.destino !== payId);
@@ -1028,7 +1060,7 @@ export function createPreImportBackup(
       JSON.stringify({ savedAt: now.toISOString(), label, fileName, db })
     );
   } catch {
-    // Ignore storage quota overflow
+    throw new Error('No se pudo guardar el respaldo previo. Importación cancelada para proteger los datos.');
   }
 
   return { fileName, savedAt: now.toISOString() };

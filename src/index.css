@@ -61,7 +61,7 @@ body,
 #root {
   height: 100%;
   margin: 0;
-  font-family: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-family: "Segoe UI", -apple-system, BlinkMacSystemFont, sans-serif;
   background-color: var(--bg);
   color: var(--text);
   font-size: 13.5px;
@@ -186,3 +186,14 @@ textarea {
     transition-duration: 0.01ms !important;
   }
 }
+
+/* Corporate palettes (logos retain their original colors). */
+[data-corporate="gpi"][data-theme="dark"] {--bg:#101821;--surface:#192631;--surface-subtle:#223443;--primary:#2586be;--primary-hover:#2275a6;--primary-soft:#193951;--selected:#264760;--corporate-secondary:#d5a052;--primary-text:#101821;}
+[data-corporate="ercon"][data-theme="dark"] {--bg:#101626;--surface:#192339;--surface-subtle:#24314b;--primary:#759fe8;--primary-hover:#90b0ed;--primary-soft:#263c63;--selected:#2a426d;--corporate-secondary:#ffbe0b;--primary-text:#101626;}
+[data-corporate="gps"][data-theme="dark"] {--bg:#0c1922;--surface:#152c36;--surface-subtle:#203d48;--primary:#42c9c6;--primary-hover:#62d5d1;--primary-soft:#174449;--selected:#1c5055;--corporate-secondary:#e7ad12;--primary-text:#0c1922;}
+[data-corporate="unified"][data-theme="dark"] {--bg:#14161b;--surface:#20242c;--surface-subtle:#292e38;--primary:#8caee0;--primary-hover:#a1bfe8;--primary-soft:#293d59;--selected:#344963;--corporate-secondary:#d5ad63;--primary-text:#14161b;}
+[data-corporate="gpi"][data-theme="light"] {--primary:#17678f;--primary-hover:#125373;--primary-soft:#e5f2f9;--selected:#dcecf7;--corporate-secondary:#9b661d;}
+[data-corporate="ercon"][data-theme="light"] {--primary:#254f96;--primary-hover:#1e407b;--primary-soft:#e8efff;--selected:#dce7fd;--corporate-secondary:#956800;}
+[data-corporate="gps"][data-theme="light"] {--primary:#087577;--primary-hover:#066164;--primary-soft:#e0f5f4;--selected:#d2eeec;--corporate-secondary:#946700;}
+[data-corporate="unified"][data-theme="light"] {--primary:#3f6394;--primary-hover:#33547f;--primary-soft:#e9eef7;--selected:#dfe7f3;--corporate-secondary:#946b25;}
+[data-reduce-motion] *,[data-reduce-motion] *::before,[data-reduce-motion] *::after { animation-duration:0.01ms!important;transition-duration:0.01ms!important;scroll-behavior:auto!important; }

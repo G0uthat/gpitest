@@ -157,7 +157,7 @@ export async function fetchPeruHolidays(targetYears: number[]): Promise<{
   source: string;
 }> {
   const map = new Map<string, OfficialHoliday>();
-  const uniqueYears = Array.from(new Set(targetYears.filter((y) => Number.isInteger(y) && y >= 2017 && y <= 2035)));
+  const uniqueYears = Array.from(new Set(targetYears.filter((y) => Number.isInteger(y) && y >= 2017 && y <= 9999)));
   let liveGobOk = false;
 
   // 1. Live upcoming holidays from gob.pe/feriados

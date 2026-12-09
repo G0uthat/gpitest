@@ -110,6 +110,9 @@ export function Modal({
   children,
   footer,
   maxWidth = 'max-w-2xl',
+  hidden = false,
+  onSuspend,
+  dismissOnBackdrop = true,
 }: {
   open: boolean;
   onClose: () => void;
@@ -118,22 +121,26 @@ export function Modal({
   children: React.ReactNode;
   footer?: React.ReactNode;
   maxWidth?: string;
+  hidden?: boolean;
+  onSuspend?: () => void;
+  dismissOnBackdrop?: boolean;
 }) {
   useEffect(() => {
-    if (!open) return;
+    if (!open || hidden) return;
     const handleEsc = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
     };
     window.addEventListener('keydown', handleEsc);
     return () => window.removeEventListener('keydown', handleEsc);
-  }, [open, onClose]);
+  }, [open, hidden, onClose]);
 
   if (!open) return null;
   const content = (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 anim-fade"
+      className={`fixed inset-0 z-50 ${hidden ? 'hidden' : 'flex'} items-center justify-center bg-black/45 p-4 anim-fade`}
+      aria-hidden={hidden || undefined}
       onMouseDown={(e) => {
-        if (e.target === e.currentTarget) onClose();
+        if (dismissOnBackdrop && e.target === e.currentTarget) onClose();
       }}
     >
       <div
@@ -146,6 +153,8 @@ export function Modal({
               <div className="text-[12.5px] text-[var(--muted)] mt-0.5">{subtitle}</div>
             )}
           </div>
+          <div className="flex items-center gap-1">
+          {onSuspend && <button type="button" onClick={onSuspend} title="Ir a otra pantalla sin cerrar la importación" className="p-1.5 text-[var(--muted)] hover:text-[var(--text)] hover:bg-[var(--hover)] rounded-[6px] cursor-pointer" aria-label="Ir a otra pantalla sin cerrar"><Minus className="w-4 h-4" /></button>}
           <button
             type="button"
             onClick={onClose}
@@ -154,6 +163,7 @@ export function Modal({
           >
             <X className="w-4 h-4" />
           </button>
+          </div>
         </div>
         <div className="p-5 overflow-y-auto flex-1">{children}</div>
         {footer && (
